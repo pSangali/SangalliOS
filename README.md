@@ -372,6 +372,8 @@ SangalliOS/
 │   └── icones/                 gera o pacote de ícones da tela
 ├── ferramentas/
 │   ├── gera_imagem.sh          gera a imagem do cartão a partir de uma placa
+│   ├── envia_imagem.py         manda a imagem crua da placa para o PC (rede local)
+│   ├── recebe_imagem.py        recebe no PC e já comprime
 │   ├── captura_tela.py         print da tela da placa pelo SSH
 │   └── toca.pl                 simula toques (testes por SSH)
 └── docs/imagens/               capturas de tela

@@ -5,7 +5,7 @@ Esta particao (FAT) tem:
   linuxrc            o arquivo que o instalar-nand.sh copia
   images/            kernel e FriendlyARM.ini para boot direto do cartao (Superboot, opcional)
 
-Passo a passo completo (com fotos): README do repositorio "SangalliOS" no GitHub.
+Passo a passo completo (com fotos): https://github.com/pSangali/SangalliOS
 
 Resumo:
  1. Ligue a placa com o sistema de fabrica e este cartao colocado.
