@@ -1,12 +1,11 @@
 #!/bin/sh
-# SangalliOS: painel da casa (baseado na tela do LSA/PUCRS).
+# SangalliOS: painel de mesa (nasceu da tela do LSA/PUCRS).
 # A tela (lsa.py) grava a acao escolhida em $ACAO e sai; aqui ela e executada
 # e a tela volta. "Terminal" (em Sistema) sai para o shell; digite `lsa` para voltar.
 # Para fechar de fora: kill -TERM no python (NUNCA -HUP/-KILL: trava o console).
-export SDL_FB_BROKEN_MODES=1 PATH=$PATH:/usr/games SDL_VIDEODRIVER=fbcon SDL_FBDEV=/dev/fb0 SDL_AUDIODRIVER=alsa
+export SDL_FB_BROKEN_MODES=1 SDL_VIDEODRIVER=fbcon SDL_FBDEV=/dev/fb0 SDL_AUDIODRIVER=alsa
 ACAO=/tmp/lsa-acao
 TELA=/tmp/lsa-tela.raw
-LOG=/var/log/lsa-jogos.log
 LOGO=/usr/local/share/lsa/lsa-abertura.rgb565
 
 # poe uma imagem RGB565 480x272 direto na tela (cobre o console enquanto algo carrega)

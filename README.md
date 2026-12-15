@@ -279,7 +279,7 @@ PC_IP=192.168.0.100        # IP do PC com a ponte (ipconfig no Windows)
 PC_PORTA=8765
 PC_MAC=                    # MAC do PC, para "Ligar o PC" (getmac /v no Windows)
 LOCAL_NOME=Porto Alegre    # nome que aparece no relógio de mesa
-LATITUDE=-30.03            # lugar do clima e dos aviões por perto
+LATITUDE=-30.03            # lugar do clima
 LONGITUDE=-51.23
 ```
 
@@ -359,7 +359,7 @@ SangalliOS/
 │       ├── sbin/lsa-*          serviços de dados (clima, futebol, f1, spotify...)
 │       ├── sbin/toque          touchscreen → mouse
 │       ├── sbin/netwatch       vigia da rede
-│       └── share/lsa/          fontes, ícones, logos, mapas
+│       └── share/lsa/          fontes, ícones, logos
 ├── nand/
 │   ├── linuxrc                 o /linuxrc que vai na NAND
 │   └── instalar-nand.sh        instala (ou desfaz) o linuxrc
@@ -449,7 +449,7 @@ Reinicie; se repetir, troque o cartão (regrave a imagem num novo).
 - Ícones **[Material Icons](https://fonts.google.com/icons)** (Apache 2.0) e **[Simple Icons](https://simpleicons.org/)** (CC0).
   Logos de Spotify, Discord, Steam etc. são marcas dos seus donos.
 - Dados: [Open-Meteo](https://open-meteo.com/), ESPN, [AwesomeAPI](https://docs.awesomeapi.com.br/),
-  g1/ge (RSS), [LRCLIB](https://lrclib.net/), [adsb.lol](https://adsb.lol/).
+  g1/ge (RSS), [LRCLIB](https://lrclib.net/).
 - Sistema: Debian 8 "jessie" (armel) e o kernel 2.6.38 da FriendlyARM.
 
 O código do SangalliOS está sob a licença MIT (veja [LICENSE](LICENSE)).

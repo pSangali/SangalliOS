@@ -1,11 +1,9 @@
 # -*- coding: utf-8 -*-
-"""Avisos por cima de qualquer tela da Mini6410 (gol, fim de jogo, alertas...).
+"""Avisos por cima de qualquer tela do SangalliOS (gol, fim de jogo, alertas...).
 
 aviso.avisa(titulo, texto, cor, som, escudo) decide sozinho como mostrar:
-  - tela do LSA aberta: grava /tmp/lsa-aviso.json e a tela desliza uma faixa no topo;
-  - Doom / Game Boy / C-2 abertos: pausa o jogo (SIGSTOP), desenha a faixa direto no
-    framebuffer, toca o som, devolve o pedaco da tela e continua o jogo (SIGCONT);
-  - nada aberto: so o som.
+  - tela do SangalliOS aberta: grava /tmp/lsa-aviso.json e a tela desliza uma faixa no topo;
+  - tela fechada (terminal): so o som.
 Pela linha de comando: aviso.py "TITULO" "texto" [som]   (teste)
 """
 from __future__ import division, print_function, unicode_literals
@@ -13,18 +11,13 @@ from __future__ import division, print_function, unicode_literals
 import fcntl
 import json
 import os
-import signal
 import sys
 import time
 
-FB = os.environ.get("AVISO_FB", "/dev/fb0")
 ARQ = os.environ.get("LSA_AVISO", "/tmp/lsa-aviso.json")
 TRAVA = "/tmp/lsa-aviso.lock"
-W, H_FAIXA, STRIDE = 480, 58, 960
+W, H_FAIXA = 480, 58
 FONTES = "/usr/share/fonts/truetype/freefont"
-JOGOS = ("prboom-plus", "mednafen")
-SCRIPTS = ("c2.py",)
-TEMPO_JOGO = 4.0                       # segundos que o jogo fica pausado mostrando o aviso
 
 SONS = {
     "gol": [(784, 0.1), (988, 0.1), (1175, 0.1), (1568, 0.3), (0, 0.12),
@@ -44,25 +37,6 @@ def log(msg):
         linha = linha.encode("utf-8")     # log redirecionado para arquivo: python 2 nao sabe a codificacao
     print(linha)
     sys.stdout.flush()
-
-
-def jogos_abertos():
-    out = []
-    for p in os.listdir("/proc"):
-        if not p.isdigit():
-            continue
-        try:
-            with open("/proc/%s/cmdline" % p, "rb") as f:
-                args = f.read().split(b"\0")
-        except (IOError, OSError):
-            continue
-        if not args or not args[0]:
-            continue
-        nome = os.path.basename(args[0].decode("utf-8", "replace"))
-        scripts = [os.path.basename(a.decode("utf-8", "replace")) for a in args[1:2]]
-        if nome in JOGOS or any(s in SCRIPTS for s in scripts):
-            out.append(int(p))
-    return out
 
 
 def tela_lsa_aberta():
@@ -85,7 +59,7 @@ def _fonte(pygame, tam, negrito):
 
 
 def faixa(titulo, texto, cor, escudo=None, superficie=None):
-    """Desenha a faixa (480x58) e devolve a Surface. Usada pela tela do LSA e pelo modo jogo."""
+    """Desenha a faixa (480x58) e devolve a Surface (usada pela tela do SangalliOS)."""
     import pygame
     if not pygame.font.get_init():
         pygame.font.init()
@@ -111,18 +85,6 @@ def faixa(titulo, texto, cor, escudo=None, superficie=None):
     return s
 
 
-def _rgb565(s):
-    """Bytes RGB565 da Surface (linha a linha, 960 bytes por linha)."""
-    import pygame
-    if s.get_bitsize() != 16 or s.get_masks()[:3] != (0xF800, 0x07E0, 0x001F):
-        s2 = pygame.Surface(s.get_size(), 0, 16, (0xF800, 0x07E0, 0x001F, 0))
-        s2.blit(s, (0, 0))
-        s = s2
-    raw = s.get_buffer().raw
-    pitch = s.get_pitch()
-    return b"".join(raw[y * pitch:y * pitch + W * 2] for y in range(s.get_height()))
-
-
 def toca(som):
     notas = SONS.get(som)
     if not notas:
@@ -138,49 +100,11 @@ def toca(som):
         log("som: %s" % e)
 
 
-def no_jogo(pids, titulo, texto, cor, som, escudo):
-    """Pausa o jogo, desenha por cima, toca o som e devolve tudo como estava."""
-    dados = _rgb565(faixa(titulo, texto, cor, escudo))   # monta antes de pausar (pygame demora a carregar)
-    t0 = time.time()
-    antes = None
-    try:
-        for pid in pids:
-            try:
-                os.kill(pid, signal.SIGSTOP)
-            except OSError:
-                pass
-        time.sleep(0.12)                            # deixa o quadro que estava sendo desenhado terminar
-        with open(FB, "r+b", 0) as fb:
-            antes = fb.read(len(dados))
-            fb.seek(0)
-            fb.write(dados)
-        toca(som)
-        resto = TEMPO_JOGO - (time.time() - t0)
-        if resto > 0:
-            time.sleep(resto)
-    finally:
-        if antes:
-            try:
-                with open(FB, "r+b", 0) as fb:
-                    fb.write(antes)
-            except (IOError, OSError):
-                pass
-        for pid in pids:
-            try:
-                os.kill(pid, signal.SIGCONT)
-            except OSError:
-                pass
-
-
 def avisa(titulo, texto="", cor=(70, 220, 255), som=None, escudo=None):
     with open(TRAVA, "w") as trava:
         fcntl.flock(trava, fcntl.LOCK_EX)            # um aviso de cada vez
-        pids = jogos_abertos()
-        if pids:
-            log("%s (por cima do jogo)" % titulo)
-            no_jogo(pids, titulo, texto, cor, som, escudo)
-        elif tela_lsa_aberta():
-            log("%s (tela do LSA)" % titulo)
+        if tela_lsa_aberta():
+            log("%s (na tela)" % titulo)
             tmp = ARQ + ".tmp"
             with open(tmp, "w") as f:
                 json.dump({"t": time.time(), "titulo": titulo, "texto": texto, "cor": list(cor),

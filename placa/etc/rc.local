@@ -8,7 +8,6 @@ setterm -term linux -blank 0 -powersave off >/dev/tty1 </dev/tty1 2>/dev/null ||
 /usr/local/sbin/netwatch >>/var/log/netwatch.log 2>&1 &
 /usr/local/sbin/acerta-hora &
 (while true; do /usr/local/sbin/toque || true; sleep 2; done) >>/var/log/toque.log 2>&1 &
-(while true; do /usr/local/sbin/lsa-botoes || true; sleep 2; done) >>/var/log/lsa-botoes-servico.log 2>&1 &
 (while true; do /usr/local/sbin/lsa-clima || true; sleep 5; done) >>/var/log/lsa-clima.log 2>&1 &
 (while true; do /usr/local/sbin/lsa-velocidade || true; sleep 5; done) >>/var/log/lsa-velocidade.log 2>&1 &
 (while true; do /usr/local/sbin/lsa-futebol || true; sleep 5; done) >>/var/log/lsa-futebol.log 2>&1 &
