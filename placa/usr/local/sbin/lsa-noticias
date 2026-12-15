@@ -1,0 +1,112 @@
+#!/usr/bin/python
+# -*- coding: utf-8 -*-
+"""Manchetes do g1/ge por assunto (RSS publicos) para a tela Noticias do LSA.
+
+Grava /var/cache/lsa/noticias.json a cada 15 min (tenta de novo em 2 min se falhar):
+para cada assunto, titulo, resumo curto em texto puro e horario. Rodado pelo rc.local.
+"""
+from __future__ import print_function
+
+import email.utils
+import gzip
+import io
+import json
+import os
+import re
+import sys
+import time
+import signal
+# netwatch manda USR1 quando a internet volta: interrompe o sleep e o servico atualiza na hora
+signal.signal(signal.SIGUSR1, lambda s, f: None)
+import urllib2
+import xml.etree.ElementTree as ET
+from HTMLParser import HTMLParser
+
+ASSUNTOS = [("geral", "Geral", "g1", "https://g1.globo.com/rss/g1/"),
+            ("rs", "RS", "g1 RS", "https://g1.globo.com/rss/g1/rs/rio-grande-do-sul/"),
+            ("esportes", "Esportes", "ge", "https://ge.globo.com/rss/ge/"),
+            ("tecnologia", "Tecnologia", "g1", "https://g1.globo.com/rss/g1/tecnologia/")]
+ARQ = os.environ.get("LSA_NOTICIAS", "/var/cache/lsa/noticias.json")
+INTERVALO = 15 * 60
+MAX = 18
+RELOGIO_OK = 1500000000
+html = HTMLParser()
+
+
+def log(msg):
+    print("%s %s" % (time.strftime("%d/%m %H:%M:%S"), msg))
+    sys.stdout.flush()
+
+
+def texto(t):
+    """Tira HTML e espacos sobrando da descricao."""
+    t = re.sub(r"<[^>]+>", " ", t or "")
+    t = html.unescape(t)
+    return re.sub(r"\s+", " ", t).strip()
+
+
+def baixa(url):
+    raw = urllib2.urlopen(urllib2.Request(url, headers={"User-Agent": "Mozilla/5.0", "Accept-Encoding": "gzip"}),
+                          timeout=30).read()
+    if raw[:2] == b"\x1f\x8b":            # alguns feeds do g1 vem sempre compactados
+        raw = gzip.GzipFile(fileobj=io.BytesIO(raw)).read()
+    return raw
+
+
+def busca(url):
+    raw = baixa(url)
+    raiz = ET.fromstring(raw)
+    itens = []
+    vistos = set()
+    for it in raiz.iter("item"):
+        titulo = re.sub(r"\s+-\s+(globoesporte\.com|ge)$", "", texto(it.findtext("title")))
+        if not titulo or titulo in vistos:
+            continue
+        vistos.add(titulo)
+        quando = 0
+        pd = email.utils.parsedate_tz(it.findtext("pubDate") or "")
+        if pd:
+            quando = email.utils.mktime_tz(pd)
+        resumo = texto(it.findtext("description"))
+        if resumo.startswith(titulo):
+            resumo = resumo[len(titulo):].strip()
+        # o g1 repete o comeco do texto depois da legenda da foto: fica so com a versao completa
+        ini = resumo[:30]
+        pos = resumo.find(ini, 1) if len(ini) == 30 else -1
+        if pos > 0:
+            resumo = resumo[pos:]
+        itens.append({"titulo": titulo, "resumo": resumo[:600], "quando": quando})
+    itens.sort(key=lambda i: -i["quando"])
+    return itens[:MAX]
+
+
+def main():
+    pasta = os.path.dirname(ARQ)
+    if not os.path.isdir(pasta):
+        os.makedirs(pasta)
+    while True:
+        if time.time() < RELOGIO_OK:          # sem hora certa o HTTPS falha: espera o NTP
+            time.sleep(30)
+            continue
+        try:
+            assuntos = []
+            for ident, nome, fonte, url in ASSUNTOS:
+                try:
+                    assuntos.append({"id": ident, "nome": nome, "fonte": fonte, "noticias": busca(url)})
+                except Exception as e:
+                    log("%s falhou: %s" % (ident, e))
+            if not assuntos:
+                raise IOError("nenhum feed respondeu")
+            tmp = ARQ + ".tmp"
+            with open(tmp, "w") as f:
+                json.dump({"atualizado": time.time(), "assuntos": assuntos}, f)
+            os.rename(tmp, ARQ)
+            log("ok: " + ", ".join("%s %d" % (a["id"], len(a["noticias"])) for a in assuntos))
+            time.sleep(INTERVALO)
+        except Exception as e:
+            log("falhou: %s" % e)
+            time.sleep(120)
+
+
+if __name__ == "__main__":
+    main()

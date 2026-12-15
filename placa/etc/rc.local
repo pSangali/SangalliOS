@@ -1,0 +1,20 @@
+#!/bin/sh -e
+[ -f /etc/ssh/ssh_host_rsa_key ] || { dpkg-reconfigure openssh-server >/dev/null 2>&1; /etc/init.d/ssh restart; }
+/usr/local/sbin/cria-dev-som
+/usr/local/sbin/cria-dev-input
+echo 127 > /dev/backlight-1wire 2>/dev/null || true
+setfont -C /dev/tty1 /usr/share/consolefonts/$(cat /etc/fonte-terminal).psf.gz 2>/dev/null || true
+setterm -term linux -blank 0 -powersave off >/dev/tty1 </dev/tty1 2>/dev/null || true
+/usr/local/sbin/netwatch >>/var/log/netwatch.log 2>&1 &
+/usr/local/sbin/acerta-hora &
+(while true; do /usr/local/sbin/toque || true; sleep 2; done) >>/var/log/toque.log 2>&1 &
+(while true; do /usr/local/sbin/lsa-botoes || true; sleep 2; done) >>/var/log/lsa-botoes-servico.log 2>&1 &
+(while true; do /usr/local/sbin/lsa-clima || true; sleep 5; done) >>/var/log/lsa-clima.log 2>&1 &
+(while true; do /usr/local/sbin/lsa-velocidade || true; sleep 5; done) >>/var/log/lsa-velocidade.log 2>&1 &
+(while true; do /usr/local/sbin/lsa-futebol || true; sleep 5; done) >>/var/log/lsa-futebol.log 2>&1 &
+(while true; do /usr/local/sbin/lsa-cotacao || true; sleep 5; done) >>/var/log/lsa-cotacao.log 2>&1 &
+(while true; do /usr/local/sbin/lsa-noticias || true; sleep 5; done) >>/var/log/lsa-noticias.log 2>&1 &
+(while true; do /usr/local/sbin/lsa-f1 || true; sleep 5; done) >>/var/log/lsa-f1.log 2>&1 &
+(while true; do /usr/local/sbin/lsa-f1-pilotos || true; sleep 5; done) >>/var/log/lsa-f1-pilotos.log 2>&1 &
+(while true; do /usr/local/sbin/lsa-spotify || true; sleep 5; done) >>/var/log/lsa-spotify.log 2>&1 &
+exit 0

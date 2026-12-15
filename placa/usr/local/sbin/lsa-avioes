@@ -1,0 +1,66 @@
+#!/usr/bin/python
+# -*- coding: utf-8 -*-
+"""Avioes no ar no mundo todo (OpenSky Network, acesso anonimo e gratis) para a tela Avioes.
+
+O acesso anonimo da OpenSky da 400 creditos por dia e o mundo todo custa 4 por consulta,
+entao consulta a cada 15 min (96 por dia). Grava /var/cache/lsa/avioes.json so com o que
+a tela usa: longitude/latitude x10 de cada aviao em voo. Rodado pelo rc.local.
+"""
+from __future__ import print_function
+
+import json
+import os
+import sys
+import time
+import signal
+# netwatch manda USR1 quando a internet volta: interrompe o sleep e o servico atualiza na hora
+signal.signal(signal.SIGUSR1, lambda s, f: None)
+import urllib2
+
+URL = "https://opensky-network.org/api/states/all"
+ARQ = os.environ.get("LSA_AVIOES", "/var/cache/lsa/avioes.json")
+INTERVALO = 15 * 60
+RELOGIO_OK = 1500000000
+
+
+def log(msg):
+    print("%s %s" % (time.strftime("%d/%m %H:%M:%S"), msg))
+    sys.stdout.flush()
+
+
+def busca():
+    raw = urllib2.urlopen(urllib2.Request(URL, headers={"User-Agent": "Mozilla/5.0"}), timeout=90).read()
+    d = json.loads(raw)
+    del raw
+    pts = []
+    for s in d.get("states") or []:
+        # [5] longitude, [6] latitude, [8] no chao?
+        if s[5] is None or s[6] is None or s[8]:
+            continue
+        pts.append([int(round(s[5] * 10)), int(round(s[6] * 10))])
+    return {"atualizado": time.time(), "medido": d.get("time") or time.time(), "total": len(pts), "pts": pts}
+
+
+def main():
+    pasta = os.path.dirname(ARQ)
+    if not os.path.isdir(pasta):
+        os.makedirs(pasta)
+    time.sleep(60)                         # deixa a placa terminar de ligar
+    while True:
+        if time.time() < RELOGIO_OK:
+            time.sleep(30)
+            continue
+        try:
+            info = busca()
+            tmp = ARQ + ".tmp"
+            with open(tmp, "w") as f:
+                json.dump(info, f, separators=(",", ":"))
+            os.rename(tmp, ARQ)
+            log("ok: %d avioes no ar" % info["total"])
+        except Exception as e:
+            log("falhou: %s" % e)      # 429 = limite do dia da OpenSky: espera a proxima rodada
+        time.sleep(INTERVALO)
+
+
+if __name__ == "__main__":
+    main()

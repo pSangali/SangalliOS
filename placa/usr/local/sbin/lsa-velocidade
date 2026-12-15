@@ -1,0 +1,93 @@
+#!/usr/bin/python
+# -*- coding: utf-8 -*-
+"""Mede a internet da placa de hora em hora (ping + download de 10 MB da Cloudflare).
+
+Grava /var/cache/lsa/velocidade.json com as ultimas 48 medicoes (2 dias) para a tela
+Sistema > Internet desenhar o grafico. O download e HTTPS e o processador da placa
+limita a medicao em ~13 Mbit/s: serve para ver quedas e lentidao, nao a velocidade
+maxima do plano. Rodado pelo rc.local.
+"""
+from __future__ import print_function
+
+import json
+import os
+import re
+import subprocess
+import sys
+import time
+import signal
+# netwatch manda USR1 quando a internet volta: interrompe o sleep e o servico atualiza na hora
+signal.signal(signal.SIGUSR1, lambda s, f: None)
+import urllib2
+
+ARQ = os.environ.get("LSA_VELOCIDADE", "/var/cache/lsa/velocidade.json")
+URL = "https://speed.cloudflare.com/__down?bytes=10000000"
+INTERVALO = 3600
+RELOGIO_OK = 1500000000
+
+
+def log(msg):
+    print("%s %s" % (time.strftime("%d/%m %H:%M:%S"), msg))
+    sys.stdout.flush()
+
+
+def ping():
+    try:
+        out = subprocess.Popen(["ping", "-c", "4", "-q", "8.8.8.8"], stdout=subprocess.PIPE,
+                               stderr=open(os.devnull, "w")).communicate()[0]
+        m = re.search(r"= [\d.]+/([\d.]+)/", out)
+        return float(m.group(1)) if m else None
+    except OSError:
+        return None
+
+
+def download():
+    t0 = time.time()
+    n = 0
+    r = urllib2.urlopen(urllib2.Request(URL, headers={"User-Agent": "Mozilla/5.0"}), timeout=30)
+    while True:
+        b = r.read(65536)
+        if not b:
+            break
+        n += len(b)
+        if time.time() - t0 > 40:
+            break
+    dt = time.time() - t0
+    return n * 8 / dt / 1e6 if dt > 0 else None
+
+
+def carrega():
+    try:
+        with open(ARQ) as f:
+            return json.load(f)
+    except (IOError, OSError, ValueError):
+        return {"medidas": []}
+
+
+def main():
+    pasta = os.path.dirname(ARQ)
+    if not os.path.isdir(pasta):
+        os.makedirs(pasta)
+    time.sleep(90)                      # deixa a placa terminar de ligar
+    while True:
+        if time.time() < RELOGIO_OK:
+            time.sleep(30)
+            continue
+        dados = carrega()
+        ms = ping()
+        try:
+            mbps = download()
+        except Exception as e:
+            log("download falhou: %s" % e)
+            mbps = None
+        dados["medidas"] = (dados.get("medidas", []) + [{"t": time.time(), "mbps": mbps, "ping": ms}])[-48:]
+        tmp = ARQ + ".tmp"
+        with open(tmp, "w") as f:
+            json.dump(dados, f)
+        os.rename(tmp, ARQ)
+        log("ping %s ms, %s Mbit/s" % (ms, "%.1f" % mbps if mbps else "sem internet"))
+        time.sleep(INTERVALO)
+
+
+if __name__ == "__main__":
+    main()

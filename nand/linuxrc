@@ -1,0 +1,42 @@
+#!/bin/busybox sh
+# /linuxrc da NAND (Mini6410 de casa).
+# Com o cartao do SangalliOS (particao 2 com /sbin/init-sd), liga pelo cartao.
+# Sem cartao, ou se algo faltar, liga o sistema de fabrica como antes
+# (o /linuxrc original era um link para bin/busybox, que roda o init).
+# Para voltar ao original: rm /linuxrc; ln -s bin/busybox /linuxrc
+BB=/bin/busybox
+fabrica() { exec $BB init; }
+
+[ -f /sangallios-desligado ] && fabrica
+$BB mount -t proc none /proc 2>/dev/null
+$BB mount -t ramfs none /tmp 2>/dev/null
+# o cartao demora um pouco para ser detectado
+i=0
+while [ $i -lt 30 ] && [ ! -e /sys/block/mmcblk0/mmcblk0p2 ]; do
+	[ $i -eq 0 ] && $BB mount -t sysfs none /sys 2>/dev/null
+	$BB sleep 0.1
+	i=$((i + 1))
+done
+if [ -e /sys/block/mmcblk0/mmcblk0p2 ]; then
+	$BB mknod /tmp/sd2 b 179 2 2>/dev/null
+	$BB mkdir -p /tmp/sd
+	if $BB mount -t ext3 -o rw,noatime /tmp/sd2 /tmp/sd 2>/dev/null; then
+		if [ -x /tmp/sd/sbin/init-sd ] && [ -x /tmp/sd/bin/busybox-static ] && [ -x /tmp/sd/usr/sbin/chroot ] \
+		   && [ -e /tmp/sd/dev/console ]; then
+			$BB mkdir -p /tmp/sd/mnt/nand
+			$BB umount /sys 2>/dev/null
+			$BB umount /proc 2>/dev/null
+			cd /tmp/sd
+			if $BB pivot_root . mnt/nand; then
+				# daqui em diante "/" e o cartao: usa o chroot do Debian (o busybox da NAND e dinamico)
+				exec /usr/sbin/chroot . /sbin/init-sd <dev/console >dev/console 2>&1
+			fi
+			cd /
+		fi
+		$BB umount /tmp/sd 2>/dev/null
+	fi
+fi
+$BB umount /sys 2>/dev/null
+$BB umount /proc 2>/dev/null
+$BB umount /tmp 2>/dev/null
+fabrica

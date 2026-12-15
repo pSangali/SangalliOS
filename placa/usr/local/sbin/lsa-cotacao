@@ -1,0 +1,85 @@
+#!/usr/bin/python
+# -*- coding: utf-8 -*-
+"""Cotacao do dolar, euro e bitcoin em reais (AwesomeAPI, gratis, sem chave) para a tela do LSA.
+
+Grava /var/cache/lsa/cotacao.json a cada 10 min (valor atual) e a serie dos ultimos
+30 dias a cada hora (para o grafico). A tela so le o arquivo. Rodado pelo rc.local.
+"""
+from __future__ import print_function
+
+import json
+import os
+import sys
+import time
+import signal
+# netwatch manda USR1 quando a internet volta: interrompe o sleep e o servico atualiza na hora
+signal.signal(signal.SIGUSR1, lambda s, f: None)
+import urllib2
+
+ARQ = os.environ.get("LSA_COTACAO", "/var/cache/lsa/cotacao.json")
+API = "https://economia.awesomeapi.com.br/json/"
+MOEDAS = [("USD", "Dólar"), ("EUR", "Euro"), ("BTC", "Bitcoin")]
+INTERVALO = 10 * 60
+SERIE_CADA = 3600
+RELOGIO_OK = 1500000000
+
+
+def log(msg):
+    print("%s %s" % (time.strftime("%d/%m %H:%M:%S"), msg))
+    sys.stdout.flush()
+
+
+def pega(caminho):
+    req = urllib2.Request(API + caminho, headers={"User-Agent": "Mozilla/5.0"})
+    return json.loads(urllib2.urlopen(req, timeout=25).read())
+
+
+def num(x):
+    try:
+        return float(x)
+    except (TypeError, ValueError):
+        return None
+
+
+def main():
+    pasta = os.path.dirname(ARQ)
+    if not os.path.isdir(pasta):
+        os.makedirs(pasta)
+    series = {}
+    series_em = 0
+    while True:
+        if time.time() < RELOGIO_OK:            # sem hora certa o HTTPS falha: espera o NTP
+            time.sleep(30)
+            continue
+        try:
+            agora = time.time()
+            ult = pega("last/" + ",".join("%s-BRL" % c for c, _ in MOEDAS))
+            if agora - series_em > SERIE_CADA or agora < series_em:   # relogio voltou: refaz
+                for c, _ in MOEDAS:
+                    try:
+                        d = pega("daily/%s-BRL/30" % c)
+                        series[c] = sorted([int(p["timestamp"]), num(p["bid"])] for p in d
+                                           if num(p.get("bid")) is not None)
+                    except Exception as e:
+                        log("serie %s: %s" % (c, e))
+                series_em = agora
+            moedas = []
+            for c, nome in MOEDAS:
+                u = ult.get(c + "BRL", {})
+                moedas.append({"codigo": c, "nome": nome, "valor": num(u.get("bid")),
+                               "variacao": num(u.get("pctChange")), "max": num(u.get("high")),
+                               "min": num(u.get("low")), "quando": int(num(u.get("timestamp")) or 0),
+                               "serie": series.get(c, [])})
+            tmp = ARQ + ".tmp"
+            with open(tmp, "w") as f:
+                json.dump({"atualizado": agora, "moedas": moedas}, f)
+            os.rename(tmp, ARQ)
+            log("ok: " + ", ".join("%s %s" % (m["codigo"], m["valor"]) for m in moedas))
+            time.sleep(INTERVALO)
+        except Exception as e:
+            log("falhou: %s" % e)
+            time.sleep(120)
+
+
+if __name__ == "__main__":
+    main()

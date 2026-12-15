@@ -1,0 +1,243 @@
+#!/usr/bin/python
+# -*- coding: utf-8 -*-
+"""Formula 1 para a tela do LSA (Jolpica, sucessora gratuita da Ergast, sem chave).
+
+Grava /var/cache/lsa/f1.json: proxima corrida, ultimo resultado e classificacoes.
+Consulta a cada 30 min; perto da corrida a cada 5 min. Avisos por cima de qualquer
+tela (aviso.py): 1 h antes da largada, na largada e quando sair o resultado.
+Rodado pelo rc.local.
+"""
+from __future__ import print_function, unicode_literals
+
+import calendar
+import json
+import math
+import os
+import sys
+import time
+import signal
+# netwatch manda USR1 quando a internet volta: interrompe o sleep e o servico atualiza na hora
+signal.signal(signal.SIGUSR1, lambda s, f: None)
+import urllib2
+
+sys.path.insert(0, "/usr/local/bin")
+try:
+    import aviso
+except Exception:
+    aviso = None
+
+API = "https://api.jolpi.ca/ergast/f1/"
+ARQ = os.environ.get("LSA_F1", "/var/cache/lsa/f1.json")
+JA_AVISADOS = os.path.join(os.path.dirname(ARQ), "f1-avisos.json")
+RELOGIO_OK = 1500000000
+COR_F1 = (225, 6, 0)
+# tracados das pistas: github.com/bacinger/f1-circuits (licenca MIT), copiado para a placa
+PISTAS_ARQ = os.environ.get("LSA_F1_PISTAS", "/usr/local/share/lsa/f1-circuits.geojson")
+_pistas = None
+
+PAISES = {"Australia": "Austrália", "China": "China", "Japan": "Japão", "Bahrain": "Bahrein",
+          "Saudi Arabia": "Arábia Saudita", "USA": "EUA", "United States": "EUA", "Italy": "Itália",
+          "Monaco": "Mônaco", "Spain": "Espanha", "Canada": "Canadá", "Austria": "Áustria", "UK": "Reino Unido",
+          "Belgium": "Bélgica", "Hungary": "Hungria", "Netherlands": "Holanda", "Azerbaijan": "Azerbaijão",
+          "Singapore": "Singapura", "Mexico": "México", "Brazil": "Brasil", "Qatar": "Catar", "UAE": "Abu Dhabi",
+          "Abu Dhabi": "Abu Dhabi", "Portugal": "Portugal", "France": "França", "Germany": "Alemanha"}
+NOMES_GP = {"Brazilian": "do Brasil", "São Paulo": "de São Paulo", "Qatar": "do Catar", "Abu Dhabi": "de Abu Dhabi",
+            "Las Vegas": "de Las Vegas", "Mexico City": "da Cidade do México", "United States": "dos EUA",
+            "Singapore": "de Singapura", "Azerbaijan": "do Azerbaijão", "Italian": "da Itália",
+            "Dutch": "da Holanda", "Hungarian": "da Hungria", "Belgian": "da Bélgica", "British": "da Inglaterra",
+            "Austrian": "da Áustria", "Canadian": "do Canadá", "Spanish": "da Espanha", "Monaco": "de Mônaco",
+            "Emilia Romagna": "da Emília-Romanha", "Miami": "de Miami", "Saudi Arabian": "da Arábia Saudita",
+            "Bahrain": "do Bahrein", "Japanese": "do Japão", "Chinese": "da China", "Australian": "da Austrália",
+            "Barcelona-Catalunya": "de Barcelona", "Madrid": "de Madri", "Portuguese": "de Portugal"}
+
+
+def log(msg):
+    linha = "%s %s" % (time.strftime("%d/%m %H:%M:%S"), msg)
+    print(linha.encode("utf-8"))
+    sys.stdout.flush()
+
+
+def pega(caminho):
+    req = urllib2.Request(API + caminho, headers={"User-Agent": "Mozilla/5.0"})
+    return json.loads(urllib2.urlopen(req, timeout=30).read())["MRData"]
+
+
+def ts(data, hora):
+    if not data:
+        return None
+    hora = (hora or "12:00:00Z").replace("Z", "")
+    try:
+        return calendar.timegm(time.strptime(data + "T" + hora[:8], "%Y-%m-%dT%H:%M:%S"))
+    except ValueError:
+        return None
+
+
+def pistas():
+    global _pistas
+    if _pistas is None:
+        try:
+            with open(PISTAS_ARQ) as f:
+                _pistas = [x for x in json.load(f)["features"] if x.get("geometry", {}).get("type") == "LineString"]
+        except (IOError, OSError, ValueError) as e:
+            log("sem tracados das pistas: %s" % e)
+            _pistas = []
+    return _pistas
+
+
+def pista(lat, lon):
+    """Tracado da pista mais perto do ponto do calendario (ate ~25 km). Coordenadas ja projetadas (x, y)."""
+    try:
+        lat, lon = float(lat), float(lon)
+    except (TypeError, ValueError):
+        return None
+    melhor, dist = None, 0.25
+    for f in pistas():
+        c = f["geometry"]["coordinates"]
+        clon = sum(p[0] for p in c) / len(c)
+        clat = sum(p[1] for p in c) / len(c)
+        d = math.hypot((clon - lon) * math.cos(math.radians(lat)), clat - lat)
+        if d < dist:
+            melhor, dist = f, d
+    if not melhor:
+        return None
+    c = melhor["geometry"]["coordinates"]
+    k = math.cos(math.radians(c[0][1]))
+    pts = [[round(p[0] * k, 5), round(-p[1], 5)] for p in c]     # x leste, y para baixo
+    props = melhor.get("properties", {})
+    return {"nome": props.get("Name", ""), "metros": props.get("length"), "pts": pts}
+
+
+def nome_gp(r):
+    n = r.get("raceName", "").replace(" Grand Prix", "")
+    return "GP " + NOMES_GP.get(n, "de " + n)
+
+
+def corrida(r):
+    loc = r.get("Circuit", {}).get("Location", {})
+    sessao = lambda k: ts(r[k]["date"], r[k].get("time")) if r.get(k) else None
+    return {"rodada": int(r["round"]), "nome": nome_gp(r), "circuito": r.get("Circuit", {}).get("circuitName", ""),
+            "pista": pista(loc.get("lat"), loc.get("long")),
+            "cidade": loc.get("locality", ""), "pais": PAISES.get(loc.get("country", ""), loc.get("country", "")),
+            "inicio": ts(r.get("date"), r.get("time")), "quali": sessao("Qualifying"), "sprint": sessao("Sprint")}
+
+
+def piloto(res):
+    d = res["Driver"]
+    return {"pos": int(res.get("position") or 0), "code": d.get("code") or d.get("familyName", "")[:3].upper(),
+            "nome": "%s %s" % (d.get("givenName", ""), d.get("familyName", "")), "sobrenome": d.get("familyName", ""),
+            "equipe": res["Constructor"]["constructorId"], "equipe_nome": res["Constructor"]["name"],
+            "tempo": (res.get("Time") or {}).get("time") or res.get("status", ""), "pontos": res.get("points")}
+
+
+def busca():
+    cal = pega("current.json")["RaceTable"]
+    corridas = [corrida(r) for r in cal["Races"]]
+    agora = time.time()
+    proxima = None
+    for c in corridas:                       # corrida ainda nao terminou (largada + 3 h)
+        if c["inicio"] and c["inicio"] + 3 * 3600 > agora:
+            proxima = c
+            break
+    ult = pega("current/last/results.json")["RaceTable"]["Races"]
+    ultima = None
+    if ult:
+        r = ult[0]
+        ultima = corrida(r)
+        ultima["resultado"] = [piloto(x) for x in r.get("Results", [])[:10]]
+    pil = pega("current/driverStandings.json")["StandingsTable"]["StandingsLists"]
+    equ = pega("current/constructorStandings.json")["StandingsTable"]["StandingsLists"]
+    pilotos = [{"pos": int(x["position"]), "nome": "%s %s" % (x["Driver"]["givenName"], x["Driver"]["familyName"]),
+                "sobrenome": x["Driver"]["familyName"], "code": x["Driver"].get("code", ""),
+                "equipe": (x.get("Constructors") or [{}])[0].get("constructorId", ""),
+                "pontos": x["points"], "vitorias": x.get("wins", "0")} for x in (pil[0]["DriverStandings"] if pil else [])]
+    equipes = [{"pos": int(x["position"]), "id": x["Constructor"]["constructorId"], "nome": x["Constructor"]["name"],
+                "pontos": x["points"]} for x in (equ[0]["ConstructorStandings"] if equ else [])]
+    return {"atualizado": agora, "temporada": cal.get("season"), "total": len(corridas), "proxima": proxima,
+            "ultima": ultima, "pilotos": pilotos, "equipes": equipes}
+
+
+def carrega_avisados():
+    try:
+        with open(JA_AVISADOS) as f:
+            return set(json.load(f))
+    except (IOError, OSError, ValueError):
+        return set()
+
+
+def salva_avisados(s):
+    tmp = JA_AVISADOS + ".tmp"
+    with open(tmp, "w") as f:
+        json.dump(sorted(s)[-60:], f)
+    os.rename(tmp, JA_AVISADOS)
+
+
+def avisa(chave, avisados, titulo, texto, som):
+    if chave in avisados:
+        return
+    avisados.add(chave)
+    salva_avisados(avisados)
+    log("aviso: %s | %s" % (titulo, texto))
+    if aviso:
+        try:
+            aviso.avisa(titulo, texto, COR_F1, som)
+        except Exception as e:
+            log("aviso falhou: %s" % e)
+
+
+def eventos(info, avisados, primeira):
+    agora = time.time()
+    p = info.get("proxima")
+    temp = info.get("temporada")
+    if p and p["inicio"]:
+        falta = p["inicio"] - agora
+        quando = time.strftime("%H:%M", time.localtime(p["inicio"]))
+        if 0 < falta <= 3600:
+            avisa("%s-%d-1h" % (temp, p["rodada"]), avisados, "F1: largada em %d min" % max(1, int(falta // 60)),
+                  "%s · %s às %s" % (p["nome"], p["cidade"], quando), "alerta")
+        elif -900 < falta <= 0:
+            avisa("%s-%d-largada" % (temp, p["rodada"]), avisados, "F1: largou!", "%s · %s" % (p["nome"], p["cidade"]),
+                  "inicio")
+    u = info.get("ultima")
+    if u and u.get("resultado"):
+        chave = "%s-%d-resultado" % (temp, u["rodada"])
+        if primeira:
+            avisados.add(chave)              # resultado que ja existia quando o servico ligou: nao avisa
+        elif agora - (u["inicio"] or 0) < 12 * 3600:
+            v = u["resultado"][0]
+            podio = "  ".join("%d. %s" % (x["pos"], x["code"]) for x in u["resultado"][:3])
+            avisa(chave, avisados, "F1: %s venceu o %s" % (v["sobrenome"], u["nome"]), podio, "vitoria")
+
+
+def main():
+    pasta = os.path.dirname(ARQ)
+    if not os.path.isdir(pasta):
+        os.makedirs(pasta)
+    avisados = carrega_avisados()
+    primeira = True
+    while True:
+        if time.time() < RELOGIO_OK:
+            time.sleep(30)
+            continue
+        espera = 1800
+        try:
+            info = busca()
+            tmp = ARQ + ".tmp"
+            with open(tmp, "w") as f:
+                json.dump(info, f)
+            os.rename(tmp, ARQ)
+            eventos(info, avisados, primeira)
+            salva_avisados(avisados)
+            primeira = False
+            p = info.get("proxima")
+            if p and p["inicio"] and abs(time.time() - p["inicio"]) < 4 * 3600:
+                espera = 120                 # perto da corrida: 2 min (aviso de 1 h, largada e resultado na hora)
+            log("ok: proxima %s, lider %s" % (p["nome"] if p else "-", info["pilotos"][0]["sobrenome"]
+                                              if info["pilotos"] else "-"))
+        except Exception as e:
+            log("falhou: %s" % e)
+            espera = 300
+        time.sleep(espera)
+
+
+if __name__ == "__main__":
+    main()

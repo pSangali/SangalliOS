@@ -1,0 +1,13 @@
+auto lo
+iface lo inet loopback
+
+# Cabo de rede (DHCP)
+auto eth0
+iface eth0 inet dhcp
+    pre-up ip link set eth0 up; for i in 1 2 3 4; do [ "$(cat /sys/class/net/eth0/carrier 2>/dev/null)" = 1 ] && exit 0; sleep 1; done; exit 1
+
+# Wi-Fi USB (RTL8191SU / 0bda:8172). Escolha a rede na tela: Sistema > Internet > Wi-Fi
+auto wlan0
+iface wlan0 inet dhcp
+    pre-up /usr/local/sbin/wifi-sobe
+    post-down pkill -x wpa_supplicant; true

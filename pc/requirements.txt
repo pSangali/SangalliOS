@@ -1,0 +1,6 @@
+pycaw
+comtypes
+pillow
+psutil
+winsdk
+nvidia-ml-py

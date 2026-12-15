@@ -1,0 +1,12 @@
+# segredos e dados locais da ponte do PC
+pc/config.json
+pc/discord_rpc.json
+pc/discord_token.json
+pc/letras_cache.json
+pc/*.log
+pc/*.bak-*
+__pycache__/
+*.pyc
+# imagem do cartao (vai nos Releases, nao no git)
+*.img
+*.img.gz

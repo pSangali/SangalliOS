@@ -1,0 +1,9 @@
+# scripts da placa precisam de fim de linha LF (Linux), mesmo clonando no Windows
+* text=auto eol=lf
+*.ps1 text eol=crlf
+*.png binary
+*.ttf binary
+*.otf binary
+*.pak binary
+*.rgb565 binary
+*.geojson text eol=lf

@@ -1,0 +1,8 @@
+#!/bin/sh
+# Sem udev: cria /dev/input/* (teclado, touchscreen, mouse) a partir do /sys.
+mkdir -p /dev/input
+for d in /sys/class/input/*; do
+  n=$(basename $d); [ -f $d/dev ] || continue
+  [ -e /dev/input/$n ] || mknod /dev/input/$n c $(cut -d: -f1 $d/dev) $(cut -d: -f2 $d/dev)
+done
+chgrp -R input /dev/input 2>/dev/null; chmod 660 /dev/input/*

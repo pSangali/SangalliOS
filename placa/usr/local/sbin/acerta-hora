@@ -1,0 +1,12 @@
+#!/bin/sh
+# Acerta o relógio (o RTC da placa perde a hora): tenta a cada 30s até conseguir, depois de hora em hora.
+# Único acerto da placa: o hook /etc/network/if-up.d/ntpdate foi desligado (chmod -x) porque,
+# rodando junto com este, os dois aplicavam a mesma diferença e o relógio pulava o dobro.
+while true; do
+  if flock /var/lock/acerta-hora ntpdate-debian -s >/dev/null 2>&1; then
+    hwclock -w >/dev/null 2>&1 || true   # guarda a hora certa no RTC para o próximo boot
+    sleep 3600
+  else
+    sleep 30
+  fi
+done

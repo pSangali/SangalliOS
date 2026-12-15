@@ -1,0 +1,89 @@
+#!/usr/bin/python
+# -*- coding: utf-8 -*-
+"""Botoes K7/K8 da Mini6410: fecham o jogo/app aberto e voltam para a tela do LSA.
+
+Le /dev/input/event0 (gpio-keys). Enquanto a tela do LSA esta aberta ela pega o
+dispositivo so para si (EVIOCGRAB) e este servico nao recebe nada, entao ele so
+age quando um jogo esta na tela. Fecha com SIGTERM (Doom, mednafen e pygame
+saem limpos assim; HUP/KILL deixariam o console travado).
+Rodado pelo rc.local em loop.
+"""
+from __future__ import print_function
+
+import os
+import signal
+import struct
+import sys
+import time
+
+DEV = "/dev/input/event0"
+FMT = str("llHHi")
+TAM = struct.calcsize(FMT)
+EV_KEY = 1
+SAIR = (232, 102)                  # K7, K8
+APPS = ("prboom-plus", "mednafen")  # executaveis; mais os scripts python abaixo
+SCRIPTS = ("c2.py",)
+
+
+def log(msg):
+    print("%s %s" % (time.strftime("%H:%M:%S"), msg))
+    sys.stdout.flush()
+
+
+def apps_abertos():
+    out = []
+    for p in os.listdir("/proc"):
+        if not p.isdigit():
+            continue
+        try:
+            with open("/proc/%s/cmdline" % p, "rb") as f:
+                args = f.read().split(b"\0")
+        except (IOError, OSError):
+            continue
+        if not args or not args[0]:
+            continue
+        nome = os.path.basename(args[0].decode("utf-8", "replace"))
+        scripts = [os.path.basename(a.decode("utf-8", "replace")) for a in args[1:2]]
+        if nome in APPS or any(s in SCRIPTS for s in scripts):
+            out.append((int(p), nome if nome in APPS else scripts[0]))
+    return out
+
+
+def fecha_apps():
+    for pid, nome in apps_abertos():
+        try:
+            os.kill(pid, signal.SIGTERM)
+            os.kill(pid, signal.SIGCONT)      # se estava pausado por um aviso (aviso.py), o TERM so chega assim
+            log("K7/K8: fechando %s (%d)" % (nome, pid))
+        except OSError:
+            pass
+
+
+def main():
+    ultimo = 0
+    while True:
+        try:
+            f = open(DEV, "rb", 0)
+        except (IOError, OSError) as e:
+            log("sem %s: %s" % (DEV, e))
+            time.sleep(5)
+            continue
+        try:
+            while True:
+                d = f.read(TAM)
+                if len(d) < TAM:
+                    break
+                _, _, tipo, cod, val = struct.unpack(FMT, d)
+                if tipo == EV_KEY and val == 1 and cod in SAIR:
+                    agora = time.time()
+                    if agora - ultimo > 1.5:      # ignora repeticao
+                        ultimo = agora
+                        fecha_apps()
+        except (IOError, OSError) as e:
+            log("erro lendo: %s" % e)
+        f.close()
+        time.sleep(1)
+
+
+if __name__ == "__main__":
+    main()

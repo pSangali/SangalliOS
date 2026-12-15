@@ -1,0 +1,121 @@
+#!/usr/bin/perl
+# Touchscreen 1-wire da Mini6410 -> mouse PS/2 num FIFO, para SDL (fbcon).
+#   toque calibrar   desenha 3 alvos na tela e grava /etc/toque.conf
+#   toque            roda o tradutor (FIFO em /dev/toque-mouse)
+# Apps: SDL_MOUSEDEV=/dev/toque-mouse SDL_MOUSEDRV=PS2
+# Area do app na tela (se ele usa resolucao menor, centralizada): /tmp/toque-area "x0 y0 w h"
+use strict; use warnings; use POSIX qw(mkfifo); use Fcntl;
+my $TS='/dev/touchscreen-1wire'; my $FIFO='/dev/toque-mouse'; my $CONF='/etc/toque.conf';
+my ($W,$H)=(480,272);
+$SIG{PIPE}='IGNORE';
+our $DEBUG = -e '/tmp/toque-debug'; our $ndebug = 0;
+
+sub ler_amostra {   # devolve (u,v) com toque, ou () quando solto
+  my $fh=shift; my $b='';
+  while (length($b)<4) { my $n=sysread($fh,$b,4-length($b),length($b)); die "leitura: $!" unless defined $n && $n>0; }
+  my ($u,$v)=unpack('vv',$b);
+  if ($DEBUG && $ndebug < 3000) {   # depuracao: grava toda amostra crua (crie /tmp/toque-debug para ligar)
+    $ndebug++; if (open(my $d,'>>','/tmp/toque-raw.log')) { printf $d "%d %04x %04x flag=%x\n", time(), $u, $v, $v>>12; close $d }
+  }
+  return () if $u==0x0fff && $v==0x0fff;
+  return () unless ($v>>12)&8;
+  return ($u, $v & 0x0fff);
+}
+
+if (($ARGV[0]//'') eq 'calibrar') {
+  my $stride = do { local @ARGV='/sys/class/graphics/fb0/stride'; my $s=<>; chomp $s; $s } || $W*2;
+  if (open(my $p,">","/sys/class/graphics/fb0/pan")) { print $p "0,0\n"; close $p }   # jogos SDL deixam a tela em 0,272
+  open(my $fb,'+<',"/dev/fb0") or die "fb0: $!";
+  my $pinta=sub { my ($x,$y,$cor)=@_; return if $x<0||$y<0||$x>=$W||$y>=$H; sysseek($fb,$y*$stride+$x*2,0); syswrite($fb,pack('v',$cor)); };
+  my $limpa=sub { for my $y (0..$H-1){ sysseek($fb,$y*$stride,0); syswrite($fb,"\0" x ($W*2)); } };
+  my $alvo=sub { my ($x,$y,$cor)=@_; for my $d (-12..12){ $pinta->($x+$d,$y,$cor); $pinta->($x,$y+$d,$cor); $pinta->($x+$d,$y+1,$cor); $pinta->($x+1,$y+$d,$cor);} };
+  open(my $ts,'<',$TS) or die "$TS: $!";
+  my @alvos=([30,30],[450,30],[30,242]); my @raw;
+  for my $alv (@alvos) {
+    $limpa->(); $alvo->(@$alv,0xFFFF);
+    my @us; my @vs;
+    while (1) { my @s=ler_amostra($ts); last if @s; }            # espera tocar
+    while (1) { my @s=ler_amostra($ts); last unless @s; push @us,$s[0]; push @vs,$s[1]; }  # ate soltar
+    @us=sort{$a<=>$b}@us; @vs=sort{$a<=>$b}@vs;
+    if (!@us) { redo }
+    push @raw,[$us[$#us/2],$vs[$#vs/2]];
+    $alvo->(@$alv,0x07E0); select(undef,undef,undef,0.4);
+    print "alvo (@$alv) -> bruto (@{$raw[-1]})\n";
+  }
+  $limpa->();
+  # resolve s = a*u + b*v + c para x e y (3 pontos)
+  my ($u1,$v1)=@{$raw[0]}; my ($u2,$v2)=@{$raw[1]}; my ($u3,$v3)=@{$raw[2]};
+  my $D=$u1*($v2-$v3)-$v1*($u2-$u3)+($u2*$v3-$u3*$v2);
+  die "calibracao invalida (pontos alinhados)\n" if abs($D)<1;
+  my @res;
+  for my $i (0,1) {
+    my ($s1,$s2,$s3)=map{$_->[$i]}@alvos;
+    my $a=($s1*($v2-$v3)-$v1*($s2-$s3)+($s2*$v3-$s3*$v2))/$D;
+    my $b=($u1*($s2-$s3)-$s1*($u2-$u3)+($u2*$s3-$u3*$s2))/$D;
+    my $c=($u1*($v2*$s3-$v3*$s2)-$v1*($u2*$s3-$u3*$s2)+$s1*($u2*$v3-$u3*$v2))/$D;
+    push @res,$a,$b,$c;
+  }
+  open(my $o,'>',$CONF) or die; print $o join(' ',@res),"\n"; close $o;
+  print "gravado em $CONF: @res\n"; exit 0;
+}
+
+# ---- tradutor ----
+open(my $cf,'<',$CONF) or die "rode 'toque calibrar' primeiro\n"; my @k=split ' ',<$cf>; close $cf;
+unless (-p $FIFO) { unlink $FIFO; mkfifo($FIFO,0660) or die "mkfifo: $!"; }
+open(my $ts,'<',$TS) or die "$TS: $!";
+# FIFO aberto em leitura+escrita: assim o jogo que abre o mouse nunca fica travado esperando
+sysopen(my $out,$FIFO,O_RDWR|O_NONBLOCK) or die "fifo: $!"; my $botao=0;
+sub descarta { my $lixo; 1 while (sysread($out,$lixo,4096)//0)>0; }   # tira movimentos velhos que nenhum jogo leu
+# area do app (arquivo /tmp/toque-area): relida no maximo 1x por segundo (abrir arquivo a cada amostra pesa)
+my @area=(0,0,$W,$H); my $area_em=-1;
+sub area {
+  my $t=time();
+  if ($t!=$area_em) {
+    $area_em=$t; @area=(0,0,$W,$H);
+    if (open(my $f,'<','/tmp/toque-area')) { my @a=split ' ',(<$f>//''); @area=@a if @a==4; }
+  }
+  return @area;
+}
+sub envia {  # move relativo (dx,dy em pixels SDL, y para baixo) + estado do botao
+  my ($dx,$dy)=@_;
+  do {
+    my $mx = $dx>200?200:($dx<-200?-200:$dx); my $my = $dy>200?200:($dy<-200?-200:$dy);
+    $dx-=$mx; $dy-=$my; my $py=-$my;
+    my $b0=0x08|$botao|($mx<0?0x10:0)|($py<0?0x20:0);
+    my $ok=syswrite($out,pack('CCC',$b0,$mx&0xff,$py&0xff));
+    return unless defined $ok;   # FIFO cheio: ninguem lendo
+  } while ($dx||$dy);
+}
+# ha dado para ler no touchscreen dentro de $t segundos?
+sub pronto { my ($fh,$t)=@_; my $rin=''; vec($rin,fileno($fh),1)=1; return select(my $rout=$rin,undef,undef,$t)>0; }
+sub converte {
+  my ($u,$v)=@_; my ($x0,$y0,$aw,$ah)=area();
+  my $x=int($k[0]*$u+$k[1]*$v+$k[2]+0.5)-$x0; my $y=int($k[3]*$u+$k[4]*$v+$k[5]+0.5)-$y0;
+  $x=0 if $x<0; $y=0 if $y<0; $x=$aw-1 if $x>=$aw; $y=$ah-1 if $y>=$ah;
+  return ($x,$y);
+}
+my ($cx,$cy)=(0,0);
+sub aperta_em { my ($x,$y)=@_; descarta(); $botao=0; envia(-1000,-1000); ($cx,$cy)=(0,0); envia($x,$y); ($cx,$cy)=($x,$y); $botao=1; envia(0,0); }
+# estatistica simples (amostras por toque) para ajustar a sensibilidade
+my %est=(toques=>0, rapidos=>0, tremidas=>0);
+sub grava_est { if (open(my $f,'>','/tmp/toque-estat')) { print $f join(' ',map{"$_=$est{$_}"}sort keys %est),"\n"; close $f } }
+
+my $n=0; my @primeira; my $pend;
+while (1) {
+  my @s;
+  if ($pend) { @s=@$pend; undef $pend; } else { @s=ler_amostra($ts); }
+  if (!@s) {
+    next unless $n;
+    # "soltou"? se o toque voltar em ate 60 ms foi so tremida de pressao: continua o mesmo toque
+    if (pronto($ts,0.06)) { my @s2=ler_amostra($ts); if (@s2) { $pend=[@s2]; $est{tremidas}++; next; } }
+    if ($n==1) { aperta_em(@primeira); $est{rapidos}++; }   # toque rapido: so veio 1 amostra
+    $botao=0; envia(0,0);
+    $est{toques}++; grava_est(); $n=0;
+    next;
+  }
+  $n++;
+  my ($x,$y)=converte(@s);
+  if ($n==1) { @primeira=($x,$y); next; }     # a 1a amostra costuma ser ruidosa: espera a 2a
+  if ($n==2) { aperta_em($x,$y); }
+  else { envia($x-$cx,$y-$cy); ($cx,$cy)=($x,$y); }
+}

@@ -1,0 +1,9 @@
+#!/bin/sh
+# Sem udev: cria /dev/snd/* a partir do /sys (som da placa, WM9713).
+mkdir -p /dev/snd
+for d in /sys/class/sound/*; do
+  n=$(basename $d); [ -f $d/dev ] || continue
+  [ -e /dev/snd/$n ] || mknod /dev/snd/$n c $(cut -d: -f1 $d/dev) $(cut -d: -f2 $d/dev)
+done
+chgrp -R audio /dev/snd; chmod 660 /dev/snd/*
+alsactl restore >/dev/null 2>&1

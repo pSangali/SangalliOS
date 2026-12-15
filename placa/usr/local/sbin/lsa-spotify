@@ -1,0 +1,148 @@
+#!/usr/bin/python
+# -*- coding: utf-8 -*-
+"""Musica tocando no Spotify do PC, para a aba Spotify da tela do SangalliOS.
+
+Pergunta a ponte do PC (spotify_ponte.pyw, porta 8765) a cada 2 s e grava
+/var/cache/lsa/spotify.json (so quando muda) e a capa em RGB cru (spotify-capa.rgb).
+A tela manda os comandos direto para o PC e cria /tmp/lsa-spotify-acorda para este
+servico perguntar de novo na hora. Rodado pelo rc.local.
+"""
+from __future__ import print_function
+
+import json
+import os
+import signal
+import sys
+import time
+import urllib2
+
+
+def le_conf(chave, padrao=""):
+    """Le um valor de /etc/sangallios.conf (linhas CHAVE=valor; # comeca comentario)."""
+    try:
+        with open(os.environ.get("LSA_CONF", "/etc/sangallios.conf")) as f:
+            for linha in f:
+                linha = linha.strip()
+                if linha and not linha.startswith("#") and "=" in linha:
+                    k, v = linha.split("=", 1)
+                    if k.strip() == chave:
+                        return v.strip().strip('"').strip("'")
+    except (IOError, OSError):
+        pass
+    return padrao
+
+
+signal.signal(signal.SIGUSR1, lambda s, f: None)
+
+PC = os.environ.get("LSA_SPOTIFY_PC") or "http://%s:%s" % (le_conf("PC_IP", "192.168.0.100"),
+                                                          le_conf("PC_PORTA", "8765"))
+ARQ = os.environ.get("LSA_SPOTIFY", "/var/cache/lsa/spotify.json")
+CAPA = os.path.join(os.path.dirname(ARQ), "spotify-capa.rgb")
+LETRA = os.path.join(os.path.dirname(ARQ), "spotify-letra.json")
+ACORDA = "/tmp/lsa-spotify-acorda"
+LADO = 168                       # capa LADO x LADO (aba em tela cheia; o bloco da tela inicial reduz)
+INTERVALO, INTERVALO_OFF = 2.0, 10.0
+
+
+def log(msg):
+    print("%s %s" % (time.strftime("%d/%m %H:%M:%S"), msg))
+    sys.stdout.flush()
+
+
+def pega(caminho, timeout=4):
+    return urllib2.urlopen(PC + caminho, timeout=timeout).read()
+
+
+def grava(arq, dados):
+    tmp = arq + ".tmp"
+    with open(tmp, "wb") as f:
+        f.write(dados)
+    os.rename(tmp, arq)
+
+
+RAPIDO, RAPIDO_SEG = 0.3, 4.0    # depois de um comando da tela: pergunta a cada 0,3 s por 4 s
+
+
+def espera(seg):
+    """Dorme seg segundos; devolve True se a tela pediu para acordar (mandou um comando)."""
+    fim = time.time() + seg
+    while time.time() < fim:
+        if os.path.exists(ACORDA):
+            try:
+                os.remove(ACORDA)
+            except OSError:
+                pass
+            time.sleep(0.15)         # da tempo do Spotify trocar de musica antes de perguntar
+            return True
+        time.sleep(0.1)
+    return False
+
+
+def main():
+    try:
+        os.makedirs(os.path.dirname(ARQ))
+    except OSError:
+        pass
+    ultimo, capa_id, online = None, None, None
+    letra_id = None
+    rapido_ate = 0
+    while True:
+        agora = time.time()
+        try:
+            e = json.loads(pega("/estado"))
+            e["ok"] = True
+            if not online:
+                log("ponte do PC respondendo")
+            online = True
+        except Exception as ex:
+            e = {"ok": False}
+            if online is not False:
+                log("PC sem resposta: %s" % ex)
+            online = False
+        nova_capa = bool(e.get("ok") and e.get("capa") and e["capa"] != capa_id)
+        e["capa_ok"] = bool(e.get("capa")) and e.get("capa") == capa_id
+        e["lado"] = LADO
+        e["lido_em"] = agora
+        # so regrava quando muda algo alem da posicao (ou a posicao foge da prevista: alguem pulou)
+        mudou = ultimo is None
+        if not mudou:
+            a = dict((k, v) for k, v in e.items() if k not in ("pos", "lido_em"))
+            b = dict((k, v) for k, v in ultimo.items() if k not in ("pos", "lido_em"))
+            prevista = ultimo.get("pos", 0) + ((agora - ultimo["lido_em"]) if ultimo.get("tocando") else 0)
+            mudou = a != b or abs(prevista - e.get("pos", 0)) > 3
+        if mudou:
+            grava(ARQ, json.dumps(e))      # musica nova aparece ja; a capa vem logo depois
+            ultimo = e
+        if nova_capa:
+            try:
+                dados = pega("/capa?lado=%d" % LADO, 8)
+                if len(dados) == LADO * LADO * 3:
+                    grava(CAPA, dados)
+                    capa_id = e["capa"]
+                    e = dict(e, capa_ok=True)
+                    grava(ARQ, json.dumps(e))
+                    ultimo = e
+            except Exception as ex:
+                log("capa falhou: %s" % ex)
+        # letra da musica nova (a ponte busca no LRCLIB; enquanto busca, pergunta de novo logo)
+        if e.get("ok") and e.get("id") and e["id"] != letra_id:
+            try:
+                l = json.loads(pega("/letra", 6))
+                if l.get("estado") != "buscando" and l.get("id") == e["id"]:
+                    grava(LETRA, json.dumps(l))
+                    letra_id = e["id"]
+                else:
+                    rapido_ate = max(rapido_ate, time.time() + 1.0)
+            except Exception as ex:
+                log("letra falhou: %s" % ex)
+                letra_id = e["id"]          # ponte antiga (sem /letra) ou erro: nao insiste
+        if time.time() < rapido_ate:
+            intervalo = RAPIDO
+        else:
+            intervalo = INTERVALO if online else INTERVALO_OFF
+        if espera(intervalo):
+            rapido_ate = time.time() + RAPIDO_SEG
+
+
+if __name__ == "__main__":
+    main()

@@ -1,0 +1,39 @@
+#!/bin/sh
+# SangalliOS: painel da casa (baseado na tela do LSA/PUCRS).
+# A tela (lsa.py) grava a acao escolhida em $ACAO e sai; aqui ela e executada
+# e a tela volta. "Terminal" (em Sistema) sai para o shell; digite `lsa` para voltar.
+# Para fechar de fora: kill -TERM no python (NUNCA -HUP/-KILL: trava o console).
+export SDL_FB_BROKEN_MODES=1 PATH=$PATH:/usr/games SDL_VIDEODRIVER=fbcon SDL_FBDEV=/dev/fb0 SDL_AUDIODRIVER=alsa
+ACAO=/tmp/lsa-acao
+TELA=/tmp/lsa-tela.raw
+LOG=/var/log/lsa-jogos.log
+LOGO=/usr/local/share/lsa/lsa-abertura.rgb565
+
+# poe uma imagem RGB565 480x272 direto na tela (cobre o console enquanto algo carrega)
+mostra() {
+  [ -r "$1" ] || return 1
+  setterm -cursor off 2>/dev/null; clear
+  cat "$1" > /dev/fb0 2>/dev/null
+}
+texto() { setterm -cursor on 2>/dev/null; clear; }
+
+while true; do
+  chvt 1 2>/dev/null; echo 0,0 > /sys/class/graphics/fb0/pan 2>/dev/null
+  rm -f $ACAO $TELA /tmp/toque-area
+  # abertura com barra so na primeira vez depois de ligar (/tmp e limpo no boot);
+  # o logo vai para a tela sempre, enquanto o python carrega (~12 s a frio)
+  if [ -e /tmp/lsa-abriu ]; then ab=0; else ab=1; touch /tmp/lsa-abriu; fi
+  # melodia de inicializacao no buzzer (so na 1a vez depois de ligar)
+  [ $ab = 1 ] && python /usr/local/bin/placa.py ligar >/dev/null 2>&1 &
+  mostra $LOGO
+  LSA_ABERTURA=$ab LSA_ABERTURA_NO_FB=1 SDL_MOUSEDEV=/dev/toque-mouse SDL_MOUSEDRV=PS2 \
+    python /usr/local/bin/lsa.py $ACAO 2>>/var/log/lsa.log
+  a=$(cat $ACAO 2>/dev/null)
+  mostra $TELA || texto
+  case "$a" in
+    desligar) python /usr/local/bin/placa.py desligar >/dev/null 2>&1; poweroff; exit 0 ;;
+    reiniciar) python /usr/local/bin/placa.py desligar >/dev/null 2>&1; reboot; exit 0 ;;
+    terminal) texto; exit 0 ;;
+    *) texto; echo "O SangalliOS fechou sem escolher nada (veja /var/log/lsa.log)."; echo "Digite lsa para abrir de novo."; exit 1 ;;
+  esac
+done

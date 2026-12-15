@@ -1,0 +1,14 @@
+SangalliOS - cartao SD para a FriendlyARM Mini6410
+
+Esta particao (FAT) tem:
+  instalar-nand.sh   instala o "linuxrc" do SangalliOS na NAND (so uma vez por placa)
+  linuxrc            o arquivo que o instalar-nand.sh copia
+  images/            kernel e FriendlyARM.ini para boot direto do cartao (Superboot, opcional)
+
+Passo a passo completo (com fotos): README do repositorio "SangalliOS" no GitHub.
+
+Resumo:
+ 1. Ligue a placa com o sistema de fabrica e este cartao colocado.
+ 2. Entre nela por telnet (telnet 192.168.1.230, usuario root, sem senha) ou pelo cabo serial.
+ 3. Rode:  sh /sdcard/instalar-nand.sh
+ 4. Reinicie. Pronto.

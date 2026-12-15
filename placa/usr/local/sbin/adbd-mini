@@ -1,0 +1,83 @@
+#!/usr/bin/perl
+# adbd minimo para a Mini6410 (Debian, kernel FriendlyARM com gadget android).
+# Servicos: "tcp:PORTA" (adb forward), "shell:" e "shell:CMD".
+# Uso no PC:  adb forward tcp:2222 tcp:22 ; ssh -p 2222 root@localhost
+use strict; use warnings; use IO::Socket::INET; use IO::Select; use POSIX qw(:errno_h);
+$SIG{PIPE}='IGNORE';
+package Guarda; sub DESTROY { $_[0]->() } package main;
+my %C=(CNXN=>0x4e584e43,OPEN=>0x4e45504f,OKAY=>0x59414b4f,CLSE=>0x45534c43,WRTE=>0x45545257,AUTH=>0x48545541);
+my %N=reverse %C; my $MAX=4096;
+sub logm { print STDERR scalar(localtime).": @_\n" }
+
+# A funcao adb fica ligada enquanto este fd estiver aberto: nunca fechar
+# (fechar faz a placa desconectar e reconectar no PC).
+my $en; until (open($en,'+<','/dev/android_adb_enable')) { logm "enable: $!"; sleep 5 }
+logm "adb ligado";
+my $erros=0;
+while (1) {
+  open(my $usb,'+<','/dev/android_adb') or do { logm "adb: $!"; sleep 2; next };
+  binmode $usb;
+  eval { sessao($usb) };
+  # EIO e normal quando o PC ainda nao abriu a conexao ou o cabo saiu: so espera
+  logm "sessao terminou: $@" if $@ !~ /Input\/output error/ || $erros++ % 300 == 0;
+  close $usb; select(undef,undef,undef,0.5);
+}
+
+sub sessao {
+  my $usb=shift; my $inbuf=''; my %s; my $next=1;
+  pipe(my $rd,my $wr) or die "pipe: $!";
+  my $leitor=fork; die "fork: $!" unless defined $leitor;
+  if ($leitor==0) {   # como o adbd do Android: le exatamente 24 bytes de cabecalho e depois exatamente o payload
+    close $rd;
+    my $le=sub { my $want=shift; my $b=''; while (length($b)<$want) { my $n=sysread($usb,$b,$want-length($b),length($b)); exit 0 unless defined $n && $n>0; } $b };
+    while (1) {
+      my $h=$le->(24); my $len=(unpack('V4',$h))[3]; my $d=$len?$le->($len):'';
+      my $m=$h.$d; my $o=0; while ($o<length $m) { my $w=syswrite($wr,$m,length($m)-$o,$o); exit 0 unless $w; $o+=$w }
+    }
+  }
+  close $wr;
+  my $guard=bless sub { kill 'TERM',$leitor; waitpid($leitor,0) }, 'Guarda';   # %s: id local -> {fh, remote, ready, pend}
+  my $env=sub { my ($cmd,$a0,$a1,$data)=@_; $data//=''; my $sum=0; $sum+=$_ for unpack('C*',$data);
+    my $h=pack('V6',$C{$cmd},$a0,$a1,length($data),$sum & 0xffffffff,$C{$cmd}^0xffffffff);
+    syswrite($usb,$h)==24 or die "escrita usb: $!"; if (length $data) { syswrite($usb,$data)==length($data) or die "escrita usb: $!"; } };
+  my $fecha=sub { my $id=shift; my $st=delete $s{$id} or return; close $st->{fh} if $st->{fh}; $env->('CLSE',$id,$st->{remote}); };
+  my $sel=IO::Select->new($rd);
+  while (1) {
+    1 while waitpid(-1,POSIX::WNOHANG())>0;
+    my @r=$sel->can_read(1);
+    for my $fh (@r) {
+      if ($fh==$rd) {
+        my $n=sysread($rd,my $b,65536); die "leitura usb: Input/output error\n" unless defined $n && $n>0; $inbuf.=$b;
+        while (length($inbuf)>=24) {
+          my ($cmd,$a0,$a1,$len)=unpack('V4',$inbuf); last if length($inbuf)<24+$len;
+          my $data=substr($inbuf,24,$len); substr($inbuf,0,24+$len)='';
+          my $c=$N{$cmd}//'?';
+          if ($c eq 'CNXN') { %s=(); $env->('CNXN',0x01000000,$MAX,"device::\0"); logm "PC conectado"; }
+          elsif ($c eq 'OPEN') {
+            (my $svc=$data)=~s/\0.*//s; my $fh2;
+            if ($svc=~/^tcp:(\d+)$/) { $fh2=IO::Socket::INET->new(PeerAddr=>'127.0.0.1',PeerPort=>$1,Proto=>'tcp'); }
+            elsif ($svc=~/^shell:(.*)$/s) { my $cmdl=length($1)?$1:'exec /bin/bash -l';
+              use Socket; socketpair(my $p,my $q,AF_UNIX,SOCK_STREAM,PF_UNSPEC) or die;
+              my $pid=fork; if (defined $pid && $pid==0) { $SIG{PIPE}='DEFAULT'; close $p; open STDIN,'<&',$q; open STDOUT,'>&',$q; open STDERR,'>&',$q;
+                $ENV{TERM}='linux'; $ENV{HOME}='/root'; chdir '/root';
+                if (length $1) { exec '/bin/sh','-c',$cmdl } else { exec 'script','-qfc',$cmdl,'/dev/null' } exit 1; }
+              close $q; $fh2=$p; }
+            if ($fh2) { my $id=$next++; $s{$id}={fh=>$fh2,remote=>$a0,ready=>1,pend=>''}; $sel->add($fh2); $env->('OKAY',$id,$a0); logm "abriu $svc"; }
+            else { $env->('CLSE',0,$a0); logm "falhou $svc"; }
+          }
+          elsif ($c eq 'WRTE') { my $st=$s{$a1}; if ($st) { my $off=0; while ($off<length $data) { my $w=syswrite($st->{fh},$data,length($data)-$off,$off); last unless defined $w; $off+=$w; } $env->('OKAY',$a1,$a0); } }
+          elsif ($c eq 'OKAY') { my $st=$s{$a1}; if ($st) { $st->{ready}=1; if (length $st->{pend}) { my $d=substr($st->{pend},0,$MAX,''); $st->{ready}=0; $env->('WRTE',$a1,$st->{remote},$d); } } }
+          elsif ($c eq 'CLSE') { if (my $st=delete $s{$a1}) { $sel->remove($st->{fh}); close $st->{fh}; } }
+        }
+      } else {
+        my ($id)=grep { $s{$_}{fh}==$fh } keys %s; unless (defined $id) { $sel->remove($fh); next }
+        my $st=$s{$id};
+        if (length($st->{pend})>65536) { next }   # espera o PC consumir
+        my $n=sysread($fh,my $b,$MAX);
+        if (!$n) { $sel->remove($fh); $fecha->($id); next }
+        $st->{pend}.=$b;
+        if ($st->{ready}) { my $d=substr($st->{pend},0,$MAX,''); $st->{ready}=0; $env->('WRTE',$id,$st->{remote},$d); }
+      }
+    }
+  }
+}

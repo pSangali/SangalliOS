@@ -1,0 +1,110 @@
+#!/usr/bin/python
+# -*- coding: utf-8 -*-
+"""Voos perto do LSA (raio de 250 milhas nauticas de Porto Alegre) pela adsb.lol (gratis, sem chave).
+
+Grava /var/cache/lsa/avioes-perto.json. Com a tela "Perto do LSA" aberta (ela toca
+/tmp/lsa-avioes-perto-ativo) consulta a cada 15 s; fora dela, a cada 5 min. Rodado pelo rc.local.
+"""
+from __future__ import print_function
+
+import json
+import os
+import sys
+import time
+import signal
+# netwatch manda USR1 quando a internet volta: interrompe o sleep e o servico atualiza na hora
+signal.signal(signal.SIGUSR1, lambda s, f: None)
+import urllib2
+
+
+def le_conf(chave, padrao=""):
+    """Le um valor de /etc/sangallios.conf (linhas CHAVE=valor; # comeca comentario)."""
+    try:
+        with open(os.environ.get("LSA_CONF", "/etc/sangallios.conf")) as f:
+            for linha in f:
+                linha = linha.strip()
+                if linha and not linha.startswith("#") and "=" in linha:
+                    k, v = linha.split("=", 1)
+                    if k.strip() == chave:
+                        return v.strip().strip('"').strip("'")
+    except (IOError, OSError):
+        pass
+    return padrao
+
+
+LAT, LON, RAIO_NM = float(le_conf("LATITUDE", "-30.03")), float(le_conf("LONGITUDE", "-51.23")), 250
+URL = "https://api.adsb.lol/v2/point/%s/%s/%d" % (LAT, LON, RAIO_NM)
+ARQ = os.environ.get("LSA_AVIOES_PERTO", "/var/cache/lsa/avioes-perto.json")
+ATIVO = "/tmp/lsa-avioes-perto-ativo"
+RELOGIO_OK = 1500000000
+
+
+def log(msg):
+    print("%s %s" % (time.strftime("%d/%m %H:%M:%S"), msg))
+    sys.stdout.flush()
+
+
+def num(x):
+    try:
+        return float(x)
+    except (TypeError, ValueError):
+        return None
+
+
+def busca():
+    d = json.loads(urllib2.urlopen(urllib2.Request(URL, headers={"User-Agent": "Mozilla/5.0"}), timeout=25).read())
+    voos = []
+    for a in d.get("ac") or []:
+        lat, lon = num(a.get("lat")), num(a.get("lon"))
+        if lat is None or lon is None:
+            continue
+        alt = a.get("alt_baro")
+        no_chao = alt == "ground"
+        voos.append({
+            "voo": (a.get("flight") or a.get("r") or a.get("hex") or "").strip(),
+            "tipo": a.get("t") or "",
+            "lat": round(lat, 4), "lon": round(lon, 4),
+            "alt_m": None if no_chao or num(alt) is None else int(num(alt) * 0.3048),
+            "chao": no_chao,
+            "kmh": None if num(a.get("gs")) is None else int(num(a.get("gs")) * 1.852),
+            "rumo": num(a.get("track")),
+            "dist_km": None if num(a.get("dst")) is None else int(num(a.get("dst")) * 1.852),
+        })
+    voos.sort(key=lambda v: v["dist_km"] if v["dist_km"] is not None else 9999)
+    return {"atualizado": time.time(), "voos": voos}
+
+
+def tela_aberta():
+    try:
+        return time.time() - os.path.getmtime(ATIVO) < 90
+    except OSError:
+        return False
+
+
+def main():
+    pasta = os.path.dirname(ARQ)
+    if not os.path.isdir(pasta):
+        os.makedirs(pasta)
+    ultimo = 0
+    while True:
+        if time.time() < RELOGIO_OK:
+            time.sleep(30)
+            continue
+        espera = 15 if tela_aberta() else 300
+        if time.time() - ultimo >= espera or time.time() < ultimo:   # relogio voltou: refaz
+            ultimo = time.time()
+            try:
+                info = busca()
+                tmp = ARQ + ".tmp"
+                with open(tmp, "w") as f:
+                    json.dump(info, f)
+                os.rename(tmp, ARQ)
+                if espera > 15:
+                    log("ok: %d voos perto" % len(info["voos"]))
+            except Exception as e:
+                log("falhou: %s" % e)
+        time.sleep(5)                  # confere a cada 5 s se a tela abriu
+
+
+if __name__ == "__main__":
+    main()

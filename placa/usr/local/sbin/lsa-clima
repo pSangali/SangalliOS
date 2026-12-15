@@ -1,0 +1,85 @@
+#!/usr/bin/python
+# -*- coding: utf-8 -*-
+"""Busca o clima do lugar de /etc/sangallios.conf (LATITUDE/LONGITUDE) na Open-Meteo (gratis, sem chave) para o SangalliOS.
+
+Grava /var/cache/lsa/clima.json a cada 20 min (tenta de novo em 2 min se falhar).
+A tela so le o arquivo, entao nunca trava esperando a internet. Rodado pelo rc.local.
+"""
+from __future__ import print_function
+
+import json
+import os
+import sys
+import time
+import signal
+# netwatch manda USR1 quando a internet volta: interrompe o sleep e o servico atualiza na hora
+signal.signal(signal.SIGUSR1, lambda s, f: None)
+import urllib2
+
+
+def le_conf(chave, padrao=""):
+    """Le um valor de /etc/sangallios.conf (linhas CHAVE=valor; # comeca comentario)."""
+    try:
+        with open(os.environ.get("LSA_CONF", "/etc/sangallios.conf")) as f:
+            for linha in f:
+                linha = linha.strip()
+                if linha and not linha.startswith("#") and "=" in linha:
+                    k, v = linha.split("=", 1)
+                    if k.strip() == chave:
+                        return v.strip().strip('"').strip("'")
+    except (IOError, OSError):
+        pass
+    return padrao
+
+
+URL = ("https://api.open-meteo.com/v1/forecast?latitude=%s&longitude=%s"
+       % (le_conf("LATITUDE", "-30.03"), le_conf("LONGITUDE", "-51.23")) +
+       "&current=temperature_2m,weather_code,is_day,relative_humidity_2m,wind_speed_10m"
+       "&daily=weather_code,temperature_2m_max,temperature_2m_min"
+       "&forecast_days=4&timezone=America%2FSao_Paulo")
+ARQ = os.environ.get("LSA_CLIMA", "/var/cache/lsa/clima.json")
+INTERVALO = 20 * 60
+RELOGIO_OK = 1500000000
+
+
+def log(msg):
+    print("%s %s" % (time.strftime("%d/%m %H:%M:%S"), msg))
+    sys.stdout.flush()
+
+
+def busca():
+    dados = json.loads(urllib2.urlopen(URL, timeout=30).read())
+    c, d = dados["current"], dados["daily"]
+    return {
+        "atualizado": time.time(),
+        "temp": c["temperature_2m"], "codigo": c["weather_code"], "dia": c["is_day"],
+        "umidade": c["relative_humidity_2m"], "vento": c["wind_speed_10m"],
+        "dias": [{"data": d["time"][i], "codigo": d["weather_code"][i],
+                  "max": d["temperature_2m_max"][i], "min": d["temperature_2m_min"][i]}
+                 for i in range(len(d["time"]))],
+    }
+
+
+def main():
+    pasta = os.path.dirname(ARQ)
+    if not os.path.isdir(pasta):
+        os.makedirs(pasta)
+    while True:
+        if time.time() < RELOGIO_OK:          # sem hora certa o HTTPS falha: espera o NTP
+            time.sleep(30)
+            continue
+        try:
+            info = busca()
+            tmp = ARQ + ".tmp"
+            with open(tmp, "w") as f:
+                json.dump(info, f)
+            os.rename(tmp, ARQ)
+            log("ok: %.1f graus, codigo %d" % (info["temp"], info["codigo"]))
+            time.sleep(INTERVALO)
+        except Exception as e:
+            log("falhou: %s" % e)
+            time.sleep(120)
+
+
+if __name__ == "__main__":
+    main()

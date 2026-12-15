@@ -1,0 +1,47 @@
+#!/bin/sh
+# Refaz a conexao se cair e, quando a internet volta, acorda os servicos da tela (USR1).
+#  - cabo (eth0): so se /etc/network/interfaces tem "auto eth0"; refaz o DHCP se ficar sem IP
+#    e houver cabo plugado (carrier=1). Sem cabo so deixa a placa de rede ligada, para notar o cabo.
+#  - Wi-Fi (wlan0): so se ha adaptador e rede salva; reconecta se ficar sem IP ou desassociar.
+SERVICOS="lsa-clima lsa-velocidade lsa-futebol lsa-cotacao lsa-avioes lsa-noticias lsa-avioes-perto lsa-f1 lsa-onibus lsa-f1-pilotos lsa-spotify"
+tem_internet() {
+	ping -c1 -W3 8.8.8.8 >/dev/null 2>&1 && getent hosts site.api.espn.com >/dev/null 2>&1
+}
+acorda() {
+	for s in $SERVICOS; do
+		for pid in $(pgrep -x -f "/usr/bin/python /usr/local/sbin/$s"); do
+			kill -USR1 $pid 2>/dev/null
+		done
+	done
+}
+online=0
+while true; do
+	sleep 30
+	if grep -q "^auto eth0" /etc/network/interfaces && ! ifconfig eth0 2>/dev/null | grep -q "inet addr"; then
+		ifconfig eth0 up 2>/dev/null
+		if [ "$(cat /sys/class/net/eth0/carrier 2>/dev/null)" = 1 ]; then
+			ifdown --force eth0 >/dev/null 2>&1
+			ifup eth0 >/dev/null 2>&1
+		fi
+	fi
+	# Wi-Fi; nao mexe enquanto a tela do LSA esta trocando de rede (lsa_wifi.py)
+	if [ -n "$(find /tmp/wifi-conectando -mmin -2 2>/dev/null)" ]; then
+		:
+	elif [ -d /sys/class/net/wlan0 ] && grep -q "network={" /etc/wpa_supplicant/wpa_supplicant.conf 2>/dev/null; then
+		if ! ifconfig wlan0 2>/dev/null | grep -q "inet addr" || ! wpa_cli -i wlan0 status 2>/dev/null | grep -q wpa_state=COMPLETED; then
+			ifdown --force wlan0 >/dev/null 2>&1
+			ifup wlan0 >/dev/null 2>&1
+		fi
+	fi
+	if tem_internet; then
+		if [ $online = 0 ]; then
+			sleep 40        # da tempo do acerta-hora corrigir o relogio antes (HTTPS precisa da hora certa)
+			echo "$(date '+%d/%m %H:%M:%S') internet voltou: acordando servicos"
+			acorda
+		fi
+		online=1
+	else
+		[ $online = 1 ] && echo "$(date '+%d/%m %H:%M:%S') sem internet"
+		online=0
+	fi
+done

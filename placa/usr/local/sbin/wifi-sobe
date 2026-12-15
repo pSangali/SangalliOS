@@ -1,0 +1,28 @@
+#!/bin/sh
+# Sobe o Wi-Fi (adaptador USB RTL8191SU, driver r8712u) com o wpa_supplicant.
+#   wifi-sobe            pre-up do wlan0 (/etc/network/interfaces): prepara e espera associar.
+#                        Sai com 1 se nao ha adaptador ou nenhuma rede salva (o ifup desiste
+#                        na hora, sem prender o boot esperando DHCP).
+#   wifi-sobe preparar   so carrega o driver e o wpa_supplicant (usado pela tela Wi-Fi do LSA).
+KO=/lib/modules/$(uname -r)/extra/r8712u.ko     # 2.6.36 (placa do LSA) ou 2.6.38 (casa)
+CONF=/etc/wpa_supplicant/wpa_supplicant.conf
+
+if ! grep -q "^r8712u " /proc/modules; then
+	# so carrega se o adaptador esta no USB (0bda:8172)
+	grep -qs "^0bda$" /sys/bus/usb/devices/*/idVendor && insmod $KO 2>/dev/null
+fi
+for i in $(seq 1 10); do [ -d /sys/class/net/wlan0 ] && break; sleep 1; done
+[ -d /sys/class/net/wlan0 ] || { echo "wifi-sobe: sem adaptador Wi-Fi"; exit 1; }
+ifconfig wlan0 up
+if ! pgrep -x wpa_supplicant >/dev/null; then
+	wpa_supplicant -B -D wext -i wlan0 -c $CONF -P /run/wpa_wlan0.pid
+	sleep 1
+fi
+[ "$1" = preparar ] && exit 0
+grep -q "network={" $CONF || { echo "wifi-sobe: nenhuma rede salva (escolha na tela: Sistema > Internet > Wi-Fi)"; exit 1; }
+for i in $(seq 1 30); do
+	wpa_cli -i wlan0 status 2>/dev/null | grep -q "wpa_state=COMPLETED" && exit 0
+	sleep 1
+done
+echo "wifi-sobe: ainda nao associou"
+exit 0

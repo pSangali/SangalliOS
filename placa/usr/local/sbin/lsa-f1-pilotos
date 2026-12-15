@@ -1,0 +1,282 @@
+#!/usr/bin/python
+# -*- coding: utf-8 -*-
+"""Fichas dos pilotos de F1 para o SangalliOS (aba "Pilotos" da tela da F1).
+
+Grava /var/cache/lsa/f1-pilotos.json e as fotos em /var/cache/lsa/f1-fotos/<CODIGO>.png.
+Fontes (gratis, sem chave):
+  - OpenF1 (api.openf1.org): grid atual, numero, cor da equipe e foto oficial;
+  - Jolpica (api.jolpi.ca/ergast): nascimento, nacionalidade e numeros da carreira;
+  - Wikidata: altura.
+Altura fica guardada para sempre, carreira e refeita a cada 7 dias, fotos a cada 30.
+Roda uma vez por dia (rc.local). Python 2.7 (placa) e 3 (testes no PC).
+"""
+from __future__ import print_function, unicode_literals
+
+import json
+import os
+import signal
+import sys
+import time
+
+try:
+    from urllib2 import Request, urlopen, quote, unquote  # Python 2 (placa)
+except ImportError:
+    from urllib.request import Request, urlopen         # Python 3 (PC)
+    from urllib.parse import quote, unquote
+
+# netwatch manda USR1 quando a internet volta: interrompe o sleep e atualiza na hora
+signal.signal(signal.SIGUSR1, lambda s, f: None)
+
+CACHE = os.environ.get("LSA_CACHE", "/var/cache/lsa")
+ARQ = os.path.join(CACHE, "f1-pilotos.json")
+FOTOS = os.path.join(CACHE, "f1-fotos")
+F1_ARQ = os.path.join(CACHE, "f1.json")
+JOLPICA = "https://api.jolpi.ca/ergast/f1/"
+UA = {"User-Agent": "Mozilla/5.0 (painel de casa)"}
+DIA = 86400
+# alturas conferidas em fontes confiaveis (12/2026) para quem a Wikidata ainda nao tem:
+# Antonelli e Lindblad: PlanetF1 (tabela 2026); Albon: Sofascore/Formula One History;
+# Hulkenberg: Crash.net; Perez: Wikipedia/RacingNews365; Colapinto: pagina oficial da Alpine.
+ALTURAS = {"antonelli": 172, "arvid_lindblad": 173, "albon": 186, "hulkenberg": 184, "perez": 173,
+           "colapinto": 174}
+# nomes que a Jolpica escreve sem acento
+NOMES = {"rafael_camara": ("Rafael", "Câmara")}
+NACIONALIDADES = {
+    "British": "britânico", "Dutch": "holandês", "Monegasque": "monegasco", "Spanish": "espanhol",
+    "Mexican": "mexicano", "Australian": "australiano", "French": "francês", "German": "alemão",
+    "Thai": "tailandês", "Japanese": "japonês", "Canadian": "canadense", "Italian": "italiano",
+    "New Zealander": "neozelandês", "Brazilian": "brasileiro", "Argentine": "argentino",
+    "Argentinian": "argentino", "Finnish": "finlandês", "Chinese": "chinês", "Danish": "dinamarquês",
+    "American": "americano", "Swedish": "sueco", "Belgian": "belga", "Austrian": "austríaco",
+    "Swiss": "suíço", "Polish": "polonês", "Russian": "russo", "Estonian": "estoniano",
+    "Indian": "indiano", "Colombian": "colombiano", "Venezuelan": "venezuelano", "Irish": "irlandês"}
+
+
+def log(msg):
+    linha = "%s %s" % (time.strftime("%d/%m %H:%M:%S"), msg)
+    print(linha.encode("utf-8") if sys.version_info[0] == 2 else linha)
+    sys.stdout.flush()
+
+
+def baixa(url, tentativas=3):
+    for i in range(tentativas):
+        try:
+            return urlopen(Request(url, headers=UA), timeout=40).read()
+        except Exception as ex:
+            if i == tentativas - 1:
+                raise
+            log("  tentando de novo (%s): %s" % (ex, url[:80]))
+            time.sleep(5 + 10 * i)
+
+
+def pega_json(url):
+    return json.loads(baixa(url).decode("utf-8"))
+
+
+def jolpica_total(caminho):
+    """Quantidade de resultados de uma consulta da Jolpica (ex.: vitorias = results/1)."""
+    time.sleep(1.2)                                   # respeita o limite da Jolpica (4/s, 500/h)
+    return int(pega_json(JOLPICA + caminho + ".json?limit=1")["MRData"]["total"])
+
+
+CAMPEOES_ARQ = os.path.join(CACHE, "f1-campeoes.json")
+
+
+def campeoes():
+    """{temporada: driverId do campeao}, de 2000 ate a ultima temporada encerrada.
+    A Jolpica exige a temporada nessa consulta, entao busca uma por uma e guarda para sempre."""
+    tab = le(CAMPEOES_ARQ, {})
+    f1 = le(F1_ARQ, {})
+    try:
+        atual = int(f1.get("temporada") or time.localtime().tm_year)
+    except ValueError:
+        atual = time.localtime().tm_year
+    ultima = atual if not f1.get("proxima") else atual - 1        # sem proxima corrida = temporada encerrada
+    novos = 0
+    for ano in range(2000, ultima + 1):
+        if str(ano) in tab:
+            continue
+        time.sleep(1.2)
+        d = pega_json(JOLPICA + "%d/driverStandings/1.json" % ano)
+        listas = d["MRData"]["StandingsTable"].get("StandingsLists", [])
+        if listas and listas[0].get("DriverStandings"):
+            tab[str(ano)] = listas[0]["DriverStandings"][0]["Driver"]["driverId"]
+            novos += 1
+    if novos:
+        grava(CAMPEOES_ARQ, tab)
+        log("campeoes: %d temporadas novas" % novos)
+    return tab
+
+
+def altura_cm(url_wikipedia):
+    """Altura pela Wikidata (propriedade P2048), a partir do link da Wikipedia da Jolpica."""
+    if not url_wikipedia:
+        return None
+    titulo = url_wikipedia.rstrip("/").rsplit("/", 1)[-1]
+    titulo = unquote(titulo.encode("utf-8") if sys.version_info[0] == 2 else titulo)
+    if sys.version_info[0] == 2:
+        titulo = titulo.decode("utf-8")
+    try:
+        d = pega_json("https://www.wikidata.org/w/api.php?action=wbgetentities&sites=enwiki&props=claims"
+                      "&format=json&titles=" + quote(titulo.encode("utf-8") if sys.version_info[0] == 2 else titulo))
+    except Exception as ex:
+        log("  wikidata falhou (%s): %s" % (titulo, ex))
+        return None
+    for ent in d.get("entities", {}).values():
+        for c in ent.get("claims", {}).get("P2048", []):
+            v = c.get("mainsnak", {}).get("datavalue", {}).get("value", {})
+            try:
+                q = float(v["amount"])
+            except (KeyError, ValueError, TypeError):
+                continue
+            unidade = v.get("unit", "")
+            if unidade.endswith("Q11573"):            # metro
+                q *= 100
+            elif unidade.endswith("Q218593"):         # polegada
+                q *= 2.54
+            if 140 < q < 220:
+                return int(round(q))
+    return None
+
+
+def foto_wikipedia(url_wikipedia, dest, code):
+    """Sem foto oficial da F1: usa a imagem da pagina do piloto na Wikipedia (Wikimedia Commons)."""
+    if not url_wikipedia:
+        return
+    titulo = url_wikipedia.rstrip("/").rsplit("/", 1)[-1]
+    try:
+        d = pega_json("https://en.wikipedia.org/api/rest_v1/page/summary/" + titulo)
+        src = (d.get("thumbnail") or {}).get("source", "").split("?")[0]
+        if not src:
+            return
+        dados = baixa(src)
+        if dados[:3] == b"\xff\xd8\xff":
+            with open(dest + ".tmp", "wb") as f:
+                f.write(dados)
+            os.rename(dest + ".tmp", dest)
+            log("  foto de %s pela Wikipedia (%d bytes)" % (code, len(dados)))
+    except Exception as ex:
+        log("  foto da Wikipedia de %s falhou: %s" % (code, ex))
+
+
+def le(arq, padrao):
+    try:
+        with open(arq) as f:
+            return json.load(f)
+    except (IOError, OSError, ValueError):
+        return padrao
+
+
+def grava(arq, dados):
+    tmp = arq + ".tmp"
+    with open(tmp, "w") as f:
+        json.dump(dados, f, ensure_ascii=False, indent=0) if sys.version_info[0] == 3 else \
+            f.write(json.dumps(dados, ensure_ascii=False, indent=0).encode("utf-8"))
+    os.rename(tmp, arq)
+
+
+def atualiza():
+    agora = time.time()
+    antigo = {p["id"]: p for p in le(ARQ, {}).get("pilotos", []) if p.get("id")}
+    if not os.path.isdir(FOTOS):
+        os.makedirs(FOTOS)
+    # grid atual (OpenF1): numero, cor e foto
+    grid = {}
+    for x in pega_json("https://api.openf1.org/v1/drivers?session_key=latest"):
+        if x.get("name_acronym"):
+            grid[x["name_acronym"]] = x
+    log("OpenF1: %d pilotos no grid" % len(grid))
+    # pilotos da temporada (Jolpica) e classificacao (do f1.json do lsa-f1)
+    js = pega_json(JOLPICA + "current/drivers.json?limit=100")["MRData"]["DriverTable"]["Drivers"]
+    tab = {p.get("code"): p for p in le(F1_ARQ, {}).get("pilotos", [])}
+    try:
+        campeoes_tab = campeoes()
+    except Exception as ex:
+        log("campeoes falhou: %s" % ex)
+        campeoes_tab = le(CAMPEOES_ARQ, {})
+    saida = []
+    for d in js:
+        code = d.get("code")
+        if code not in grid:
+            if code not in tab:
+                continue                              # nem no grid nem na classificacao
+            try:                                      # correu na temporada: dados da sessao mais recente dele
+                regs = pega_json("https://api.openf1.org/v1/drivers?name_acronym=" + code)
+                grid[code] = regs[-1] if regs else {}
+            except Exception as ex:
+                log("  OpenF1 de %s falhou: %s" % (code, ex))
+                grid[code] = {}
+        g = grid[code]
+        velho = antigo.get(d["driverId"], {})
+        p = {"id": d["driverId"], "code": code, "nome": d.get("givenName", ""), "sobrenome": d.get("familyName", ""),
+             "numero": g.get("driver_number") or d.get("permanentNumber"), "equipe": g.get("team_name", ""),
+             "cor": g.get("team_colour") or "888888", "nascimento": d.get("dateOfBirth"),
+             "nacionalidade": NACIONALIDADES.get(d.get("nationality"), d.get("nationality", "")),
+             "url": d.get("url", "")}
+        if p["id"] in NOMES:
+            p["nome"], p["sobrenome"] = NOMES[p["id"]]
+        t = tab.get(code) or {}
+        p.update({"pos": t.get("pos"), "pontos": t.get("pontos"), "vitorias": t.get("vitorias")})
+        # altura: tabela conferida > ja encontrada > Wikidata (tenta de novo a cada 30 dias)
+        if p["id"] in ALTURAS:
+            p["altura"], p["altura_em"] = ALTURAS[p["id"]], agora
+        elif velho.get("altura") or (velho.get("altura_em") and agora - velho["altura_em"] < 30 * DIA):
+            p["altura"], p["altura_em"] = velho.get("altura"), velho.get("altura_em", agora)
+        else:
+            p["altura"], p["altura_em"] = altura_cm(p["url"]), agora
+        # carreira: a cada 7 dias
+        if velho.get("carreira") and agora - velho.get("carreira_em", 0) < 7 * DIA:
+            p["carreira"], p["carreira_em"] = velho["carreira"], velho["carreira_em"]
+        else:
+            try:
+                base = "drivers/%s/" % d["driverId"]
+                v = jolpica_total(base + "results/1")
+                pod = v + jolpica_total(base + "results/2") + jolpica_total(base + "results/3")
+                p["carreira"] = {"vitorias": v, "podios": pod, "poles": jolpica_total(base + "qualifying/1"),
+                                 "titulos": sum(1 for v in campeoes_tab.values() if v == d["driverId"]), "gps": jolpica_total(base + "results")}
+                p["carreira_em"] = agora
+                log("  %s: %r" % (code, p["carreira"]))
+            except Exception as ex:
+                log("  carreira de %s falhou: %s" % (code, ex))
+                if velho.get("carreira"):
+                    p["carreira"], p["carreira_em"] = velho["carreira"], velho.get("carreira_em", 0)
+        # foto: a cada 30 dias
+        foto = os.path.join(FOTOS, code + ".png")
+        foto_wiki = os.path.join(FOTOS, code + ".jpg")
+        url = (g.get("headshot_url") or "").replace("/1col/", "/2col/")
+        if url and (not os.path.exists(foto) or agora - os.path.getmtime(foto) > 30 * DIA):
+            try:
+                dados = baixa(url)
+                if dados[:8] == b"\x89PNG\r\n\x1a\n":
+                    with open(foto + ".tmp", "wb") as f:
+                        f.write(dados)
+                    os.rename(foto + ".tmp", foto)
+                    log("  foto de %s (%d bytes)" % (code, len(dados)))
+            except Exception as ex:
+                log("  foto de %s falhou: %s" % (code, ex))
+        if not os.path.exists(foto) and (not os.path.exists(foto_wiki) or agora - os.path.getmtime(foto_wiki) > 30 * DIA):
+            foto_wikipedia(p["url"], foto_wiki, code)
+        p["foto"] = foto if os.path.exists(foto) else (foto_wiki if os.path.exists(foto_wiki) else None)
+        p["foto_oficial"] = os.path.exists(foto)
+        saida.append(p)
+    saida.sort(key=lambda p: (p.get("pos") or 99, p.get("sobrenome", "")))
+    grava(ARQ, {"atualizado": agora, "pilotos": saida})
+    log("gravado %s: %d pilotos" % (ARQ, len(saida)))
+
+
+def main():
+    while True:
+        try:
+            atualiza()
+            espera = DIA
+        except Exception as ex:
+            log("erro: %s" % ex)
+            espera = 1800
+        time.sleep(espera)
+
+
+if __name__ == "__main__":
+    if len(sys.argv) > 1 and sys.argv[1] == "uma-vez":
+        atualiza()
+    else:
+        main()

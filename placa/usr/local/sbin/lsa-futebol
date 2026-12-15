@@ -1,0 +1,356 @@
+#!/usr/bin/python
+# -*- coding: utf-8 -*-
+"""Placar do Gremio e do Inter (dados publicos da ESPN, sem chave) com festa no buzzer a cada gol.
+
+Grava /var/cache/lsa/futebol.json para a tela Futebol. Consulta a cada 10 min; perto e
+durante os jogos, a cada minuto, e com o jogo rolando o placar da liga a cada RAPIDO s. Gol de um dos times -> melodia + LEDs (placa.py).
+Rodado pelo rc.local.
+"""
+from __future__ import print_function, unicode_literals
+
+import calendar
+import json
+import os
+import sys
+import time
+import signal
+# netwatch manda USR1 quando a internet volta: interrompe o sleep e o servico atualiza na hora
+signal.signal(signal.SIGUSR1, lambda s, f: None)
+import urllib2
+
+sys.path.insert(0, "/usr/local/bin")
+try:
+    import aviso                      # faixa por cima de qualquer tela + som
+except Exception:
+    aviso = None
+
+ARQ = os.environ.get("LSA_FUTEBOL", "/var/cache/lsa/futebol.json")
+PASTA_ESCUDOS = os.path.join(os.path.dirname(ARQ), "escudos")
+API = "https://site.api.espn.com/apis/site/v2/sports/soccer/"
+TIMES = [("6273", "Grêmio"), ("1936", "Internacional")]
+LIGAS = {"Brazilian Serie A": "Brasileirão", "Brazilian Serie B": "Série B",
+         "Brazilian Campeonato Gaucho": "Gauchão", "Copa do Brasil": "Copa do Brasil",
+         "CONMEBOL Libertadores": "Libertadores", "CONMEBOL Sudamericana": "Sul-Americana",
+         "Brazilian Copa do Brasil": "Copa do Brasil"}
+RELOGIO_OK = 1500000000
+ENCERRADO_ATE = 3.5 * 3600            # jogo encerrado fica no card ate ~1h30 depois do fim
+RAPIDO = 5                            # s entre leituras do placar com jogo rolando (~1 s de CPU cada)
+
+
+def log(msg):
+    linha = "%s %s" % (time.strftime("%d/%m %H:%M:%S"), msg)
+    if isinstance(linha, unicode):
+        linha = linha.encode("utf-8")     # log vai para arquivo: python 2 nao sabe a codificacao
+    print(linha)
+    sys.stdout.flush()
+
+
+def pega(caminho):
+    req = urllib2.Request(API + caminho, headers={"User-Agent": "Mozilla/5.0"})
+    return json.loads(urllib2.urlopen(req, timeout=25).read())
+
+
+def quando(iso):
+    for fmt in ("%Y-%m-%dT%H:%MZ", "%Y-%m-%dT%H:%M:%SZ"):
+        try:
+            return calendar.timegm(time.strptime(iso, fmt))
+        except ValueError:
+            pass
+    return 0
+
+
+def liga_nome(ev):
+    lg = ev.get("league")
+    nome = lg.get("name", "") if isinstance(lg, dict) else ""
+    return LIGAS.get(nome, nome.replace("Brazilian ", ""))
+
+
+def placar(x):
+    s = x.get("score")
+    if isinstance(s, dict):
+        s = s.get("displayValue")
+    try:
+        return int(float(s))
+    except (TypeError, ValueError):
+        return None
+
+
+def jogo(ev, liga=None):
+    c = ev["competitions"][0]
+    st = c.get("status") or ev.get("status") or {}
+    tp = st.get("type", {})
+    lados = {}
+    for x in c["competitors"]:
+        lados[x["homeAway"]] = {"nome": x["team"].get("shortDisplayName") or x["team"]["displayName"],
+                                "id": str(x["team"]["id"]), "gols": placar(x)}
+    return {"id": str(ev["id"]), "inicio": quando(ev["date"]), "liga": liga or liga_nome(ev),
+            "estado": tp.get("state", "pre"), "relogio": st.get("displayClock", ""),
+            "detalhe": tp.get("shortDetail", ""),
+            "casa": lados.get("home", {}), "fora": lados.get("away", {})}
+
+
+def ao_vivo(j, slug):
+    """Placar atualizado pelo scoreboard da liga do jogo."""
+    try:
+        sb = pega("%s/scoreboard" % slug)
+    except Exception as e:
+        log("scoreboard %s falhou: %s" % (slug, e))
+        return j
+    for ev in sb.get("events", []):
+        if str(ev["id"]) == j["id"]:
+            novo = jogo(ev, j["liga"])
+            novo["slug"] = slug
+            return novo
+    return j
+
+
+LIGAS_SLUG = ["bra.1", "bra.copa_do_brazil", "conmebol.libertadores", "conmebol.sudamericana",
+              "bra.camp.gaucho"]
+
+
+def jogos_de_hoje(ids, extra):
+    """Jogos dos nossos times nos placares das ligas: {tid: jogo}.
+
+    Precisa disto porque quando o jogo comeca a ESPN ja troca o nextEvent do time
+    para a partida seguinte: so pelo nextEvent o jogo ao vivo some.
+    Prioridade: ao vivo > terminou ha pouco > ainda vai comecar hoje.
+    """
+    ordem = {"in": 0, "post": 1, "pre": 2}
+    achados = {}
+    for slug in LIGAS_SLUG + [x for x in extra if x not in LIGAS_SLUG]:
+        try:
+            sb = pega("%s/scoreboard" % slug)
+        except Exception as e:
+            log("scoreboard %s falhou: %s" % (slug, e))
+            continue
+        lgs = sb.get("leagues") or [{}]
+        liga = LIGAS.get(lgs[0].get("name", ""), lgs[0].get("name", "").replace("Brazilian ", ""))
+        for ev in sb.get("events", []):
+            try:
+                j = jogo(ev, liga)
+            except (KeyError, IndexError):
+                continue
+            j["slug"] = slug
+            if abs(time.time() - j["inicio"]) > 14 * 3600:
+                continue
+            for tid in ids:
+                if tid in (j["casa"].get("id"), j["fora"].get("id")):
+                    antes = achados.get(tid)
+                    if antes is None or ordem.get(j["estado"], 3) < ordem.get(antes["estado"], 3):
+                        achados[tid] = j
+    return achados
+
+
+def escudo(tid, team):
+    arq = os.path.join(PASTA_ESCUDOS, tid + ".png")
+    if os.path.exists(arq):
+        return
+    try:
+        url = team["logos"][0]["href"]
+        dados = urllib2.urlopen(urllib2.Request(url, headers={"User-Agent": "Mozilla/5.0"}), timeout=25).read()
+        if not os.path.isdir(PASTA_ESCUDOS):
+            os.makedirs(PASTA_ESCUDOS)
+        with open(arq + ".tmp", "wb") as f:
+            f.write(dados)
+        os.rename(arq + ".tmp", arq)
+    except Exception as e:
+        log("escudo %s: %s" % (tid, e))
+
+
+def ultimo_jogo(tid):
+    sch = pega("all/teams/%s/schedule" % tid)
+    feitos = [e for e in sch.get("events", [])
+              if e["competitions"][0].get("status", {}).get("type", {}).get("completed")]
+    if not feitos:
+        return None
+    return jogo(max(feitos, key=lambda e: quando(e["date"])))
+
+
+def proximos_jogos(tid, n=3):
+    """Proximas partidas marcadas do time (calendario da ESPN), da mais perto para a mais longe."""
+    sch = pega("all/teams/%s/schedule?fixture=true" % tid)
+    out = []
+    for e in sch.get("events", []):
+        try:
+            j = jogo(e)
+        except (KeyError, IndexError):
+            continue
+        if j["estado"] == "pre" and j["inicio"] > time.time():
+            out.append(j)
+    out.sort(key=lambda j: j["inicio"])
+    return out[:n]
+
+
+CORES = {"6273": (0, 140, 220), "1936": (220, 30, 40)}      # azul Gremio, vermelho Inter
+
+
+def placar_txt(j):
+    c, f = j["casa"], j["fora"]
+    txt = "%s %s x %s %s" % (c.get("nome", "?"), c.get("gols") or 0, f.get("gols") or 0, f.get("nome", "?"))
+    if j["estado"] == "in" and j.get("relogio"):
+        txt += "  ·  %s" % j["relogio"]
+    return txt
+
+
+def avisa(titulo, j, tid, som):
+    log("%s | %s" % (titulo, placar_txt(j)))
+    if aviso:
+        try:
+            esc = os.path.join(PASTA_ESCUDOS, tid + ".png")
+            aviso.avisa(titulo, placar_txt(j), CORES.get(tid, (70, 220, 255)), som, esc)
+        except Exception as e:
+            log("aviso falhou: %s" % e)
+
+
+def eventos(j, tid, nome, antes, avisados):
+    """Compara com a leitura anterior do jogo e avisa: inicio, gols e fim."""
+    if isinstance(nome, bytes):
+        nome = nome.decode("utf-8")             # "GRÊMIO" com acento no aviso
+    lado = "casa" if j["casa"].get("id") == tid else "fora"
+    outro = "fora" if lado == "casa" else "casa"
+    g, go = j[lado].get("gols") or 0, j[outro].get("gols") or 0
+    ant = antes.get(j["id"])
+    antes[j["id"]] = {"estado": j["estado"], "gols": {tid: g, "outro": go}}
+    if ant is None or j["estado"] == "pre":
+        return                                  # primeira leitura (servico acabou de ligar) ou antes do jogo
+    ag, ago = ant["gols"].get(tid, g), ant["gols"].get("outro", go)
+    chave = lambda ev: (j["id"], ev)
+    if ant["estado"] == "pre" and j["estado"] == "in" and chave("inicio") not in avisados:
+        avisados.add(chave("inicio"))
+        avisa(u"Começou o jogo!", j, tid, "inicio")
+    if g > ag:
+        avisa("GOL DO %s!" % nome.upper(), j, tid, "gol")
+    elif go > ago and (j["id"], "gol", go, j[outro].get("id")) not in avisados:
+        avisados.add((j["id"], "gol", go, j[outro].get("id")))
+        if j[outro].get("id") not in [t[0] for t in TIMES]:     # Gre-Nal: o outro time ja comemora
+            avisa("Gol do %s" % j[outro].get("nome", "adversário"), j, tid, "gol_contra")
+    if ant["estado"] == "in" and j["estado"] == "post" and chave(("fim", tid)) not in avisados:
+        avisados.add(chave(("fim", tid)))
+        som = "vitoria" if g > go else ("empate" if g == go else "derrota")
+        avisa(u"Fim de jogo — %s" % {"vitoria": u"vitória!", "empate": u"empate", "derrota": u"derrota"}[som],
+              j, tid, som)
+
+
+def grava(info):
+    tmp = ARQ + ".tmp"
+    with open(tmp, "w") as f:
+        json.dump(info, f)
+    os.rename(tmp, ARQ)
+
+
+def rapido(info, antes, avisados, duracao):
+    """Com jogo rolando: le so o scoreboard da liga a cada RAPIDO s (gol avisa na hora)."""
+    fim = time.time() + duracao
+    while time.time() < fim:
+        time.sleep(RAPIDO)
+        agora = time.time()
+        placares = {}                              # Gre-Nal: uma leitura serve para os dois
+        mudou = False
+        for item, (tid, nome) in zip(info["times"], TIMES):
+            j = item.get("proximo")
+            if not j or not j.get("slug"):
+                continue
+            if not (j["estado"] == "in" or (j["estado"] == "pre" and agora > j["inicio"] - 60)):
+                continue
+            slug = j["slug"]
+            if slug not in placares:
+                try:
+                    placares[slug] = pega("%s/scoreboard" % slug).get("events", [])
+                except Exception as e:
+                    log("rapido %s: %s" % (slug, e))
+                    placares[slug] = []
+            for ev in placares[slug]:
+                if str(ev["id"]) == j["id"]:
+                    try:
+                        novo = jogo(ev, j["liga"])
+                    except (KeyError, IndexError):
+                        break
+                    novo["slug"] = slug
+                    if novo != j:
+                        item["proximo"] = novo
+                        eventos(novo, tid, nome, antes.setdefault(tid, {}), avisados)
+                        mudou = True
+                    break
+        if mudou:
+            info["atualizado"] = agora
+            grava(info)
+
+
+def main():
+    pasta = os.path.dirname(ARQ)
+    if not os.path.isdir(pasta):
+        os.makedirs(pasta)
+    ultimos = {}
+    ultimos_em = 0
+    antes = {}
+    avisados = set()
+    ultimas_slugs = []
+    seguintes = {}
+    while True:
+        agora = time.time()
+        if agora < RELOGIO_OK:
+            time.sleep(30)
+            continue
+        if agora < ultimos_em:
+            ultimos_em = 0                # relogio voltou: refaz ultimo jogo/calendario
+        info = {"atualizado": agora, "times": []}
+        hoje_todos = jogos_de_hoje([t[0] for t in TIMES], ultimas_slugs)
+        perto = False
+        slugs = []
+        for tid, nome in TIMES:
+            item = {"id": tid, "nome": nome, "proximo": None, "ultimo": ultimos.get(tid)}
+            try:
+                t = pega("all/teams/%s" % tid)["team"]
+                escudo(tid, t)
+                ne = (t.get("nextEvent") or [None])[0]
+                j = None
+                if ne:
+                    j = jogo(ne)
+                    lg = ne.get("league")
+                    slug = lg.get("slug") if isinstance(lg, dict) else None
+                    if slug:
+                        slugs.append(slug)
+                        j["slug"] = slug
+                    if j["estado"] != "post" and agora > j["inicio"] - 20 * 60 and slug:
+                        j = ao_vivo(j, slug)
+                hoje = hoje_todos.get(tid)
+                if hoje and hoje["estado"] == "post":
+                    ultimos[tid] = hoje
+                    item["ultimo"] = hoje
+                    if agora > hoje["inicio"] + ENCERRADO_ATE:
+                        hoje = None               # ja passou: o card volta a mostrar o proximo jogo
+                if hoje and (hoje["estado"] != "pre" or j is None or hoje["inicio"] <= j["inicio"]):
+                    j = hoje                      # jogo de hoje (ao vivo / acabou de acabar) ganha
+                if j:
+                    if j["estado"] == "in" or (j["estado"] == "pre" and agora > j["inicio"] - 20 * 60):
+                        perto = True
+                    item["proximo"] = j
+                    eventos(j, tid, nome, antes.setdefault(tid, {}), avisados)
+                if agora - ultimos_em > 3 * 3600 or tid not in ultimos:
+                    u = ultimo_jogo(tid)
+                    if u and (tid not in ultimos or not ultimos[tid] or u["inicio"] >= ultimos[tid]["inicio"]):
+                        ultimos[tid] = u          # nao troca o jogo de hoje por um mais antigo
+                    item["ultimo"] = ultimos.get(tid)
+                if agora - ultimos_em > 3 * 3600 or tid not in seguintes:
+                    try:
+                        seguintes[tid] = proximos_jogos(tid)
+                    except Exception as e:
+                        log("calendario %s: %s" % (nome, e))
+                mostrado = (item["proximo"] or {}).get("id")
+                item["seguintes"] = [x for x in seguintes.get(tid, [])
+                                     if x["id"] != mostrado and x["inicio"] > agora][:2]
+            except Exception as e:
+                log("%s: %s" % (nome, e))
+            info["times"].append(item)
+        ultimas_slugs = slugs
+        if agora - ultimos_em > 3 * 3600:
+            ultimos_em = agora
+        grava(info)
+        if perto:
+            rapido(info, antes, avisados, 60)
+        else:
+            time.sleep(600)
+
+
+if __name__ == "__main__":
+    main()
