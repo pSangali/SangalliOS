@@ -389,7 +389,9 @@ PAG_ARQ = os.environ.get("LSA_PAGINA", "/tmp/lsa-inicio-pag")      # pagina da t
 REL_ENTRADA = 1.1                    # segundos da animacao de entrada do app Clima (relogio)
 PAGINAS_INICIO = 5                  # 1: apps  2: Spotify  3: Monitor do PC  4: Ligar o PC  5: Atalhos e Discord
 NOT_POR_PAG = 3
-ARRASTO_MIN = 45                     # pixels na horizontal para contar como deslizar
+ARRASTO_MIN = 35                     # pixels na horizontal para contar como deslizar
+TOQUE_MAX = 14                       # ate quantos pixels o dedo pode andar e ainda ser um toque (clique)
+GESTOS_LOG = "/tmp/lsa-gestos.log"    # ultimos gestos na tela inicial (para ajustar os dois numeros acima)
 
 
 def brl(v):
@@ -1028,7 +1030,7 @@ class Tela(object):
             self.aviso_mt = os.path.getmtime(AVISO_ARQ)   # aviso de antes de abrir nao aparece
         except OSError:
             self.aviso_mt = None
-        self.arrasto = None                     # (x, y) onde o dedo encostou na tela inicial
+        self.arrasto = None                     # gesto em andamento na tela inicial (veja _gesto_*)
         self.foco = None
         self.info = {}
         self.info_em = 0
@@ -5279,6 +5281,43 @@ class Tela(object):
             relogio.tick(30)
         self.base.set_alpha(None)
 
+    def _gesto_move(self, pos):
+        """Guarda o MAIOR deslocamento do gesto (o ultimo ponto da tela resistiva, ao soltar, costuma pular)."""
+        g = self.arrasto
+        dx, dy = pos[0] - g["ini"][0], pos[1] - g["ini"][1]
+        g["n"] += 1
+        if abs(dx) > abs(g["dx"]):
+            g["dx"] = dx
+        g["dy"] = max(g["dy"], abs(dy))
+
+    def _gesto_fim(self, g):
+        """Toque = o dedo quase nao andou. Deslize = andou bastante na horizontal. O meio-termo e ignorado:
+        melhor nao fazer nada do que abrir um app sem querer ao tentar trocar de pagina."""
+        dx, dy = g["dx"], g["dy"]
+        chave, tipo = None, "nada"
+        if abs(dx) >= ARRASTO_MIN and abs(dx) >= dy:
+            tipo = "deslize"
+            alvo = self.inicio_pag + (1 if dx < 0 else -1)
+            if 0 <= alvo < PAGINAS_INICIO:
+                chave = "pagina:%d" % alvo
+        elif abs(dx) <= TOQUE_MAX and dy <= TOQUE_MAX:
+            tipo = "toque"
+            for b in self.botoes():
+                if b.ret.collidepoint(g["ini"]):
+                    chave = b.chave
+            if chave:
+                self.bip()
+        try:
+            with open(GESTOS_LOG, "a") as f:
+                f.write("%s %s ini=%d,%d dx=%d dy=%d n=%d %.2fs -> %s\n" % (
+                    time.strftime("%H:%M:%S"), tipo, g["ini"][0], g["ini"][1], dx, dy, g["n"],
+                    time.time() - g["t"], chave or "-"))
+            if os.path.getsize(GESTOS_LOG) > 40000:
+                os.remove(GESTOS_LOG)
+        except (IOError, OSError):
+            pass
+        return chave
+
     def roda(self):
         if os.environ.get("LSA_ABERTURA") == "1":
             self.abertura()
@@ -5299,24 +5338,18 @@ class Tela(object):
             for ev in pygame.event.get():
                 if ev.type == pygame.QUIT:
                     self.sai("nada")
-                if ev.type == pygame.MOUSEBUTTONUP and ev.button == 1 and self.arrasto:
-                    (x0, y0), self.arrasto = self.arrasto, None
-                    dx, dy = ev.pos[0] - x0, ev.pos[1] - y0
+                if ev.type == pygame.MOUSEMOTION and self.arrasto:
+                    self._gesto_move(ev.pos)
+                elif ev.type == pygame.MOUSEBUTTONUP and ev.button == 1 and self.arrasto:
+                    self._gesto_move(ev.pos)
+                    g, self.arrasto = self.arrasto, None
                     if self.modo == "inicio" and not self.confirma:
-                        if abs(dx) >= ARRASTO_MIN and abs(dx) > abs(dy):
-                            alvo = self.inicio_pag + (1 if dx < 0 else -1)
-                            if 0 <= alvo < PAGINAS_INICIO:
-                                chave = "pagina:%d" % alvo
-                        else:
-                            for b in self.botoes():
-                                if b.ret.collidepoint((x0, y0)):
-                                    chave = b.chave
+                        chave = self._gesto_fim(g)
                 elif ev.type == pygame.MOUSEBUTTONDOWN and ev.button == 1 and self.modo == "inicio" \
                         and not self.confirma:
                     mexeu = True
-                    self.bip()
                     self.foco = None
-                    self.arrasto = ev.pos
+                    self.arrasto = {"ini": ev.pos, "t": time.time(), "dx": 0, "dy": 0, "n": 0}
                 elif ev.type == pygame.MOUSEBUTTONDOWN and ev.button == 1:
                     mexeu = True
                     self.bip()
