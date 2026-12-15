@@ -76,6 +76,10 @@ cp $REPO/placa/usr/local/bin/* $R/usr/local/bin/
 cp $REPO/placa/usr/local/sbin/* $R/usr/local/sbin/
 chmod 755 $R/usr/local/sbin/* $R/usr/local/bin/lsa
 sync
+# zera o espaco livre: o que foi apagado acima (chaves, logs) ainda estaria nos blocos livres
+dd if=/dev/zero of=$R/.zeros bs=1M 2>/dev/null || true
+rm -f $R/.zeros
+sync
 df -h $R | tail -1
 
 umount /run/shm/i1 /run/shm/i2 /run/shm/raiz
