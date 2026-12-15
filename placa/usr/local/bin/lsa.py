@@ -114,8 +114,6 @@ TEMAS = (("verde", "Verde", (47, 212, 139), (126, 226, 180), (20, 96, 66), (36, 
          ("azul", "Azul", (70, 160, 255), (150, 200, 255), (22, 60, 120), (34, 58, 92), (22, 40, 66)),
          ("roxo", "Roxo", (170, 120, 255), (205, 180, 255), (62, 38, 112), (58, 44, 92), (40, 30, 66)),
          ("laranja", "Laranja", (255, 150, 55), (255, 200, 150), (112, 58, 16), (88, 58, 32), (62, 40, 22)))
-# tema "hacker" tirado do Sistema em 2026-12-10 (o codigo do filtro verde ficou, sem uso). Para voltar:
-# ("hacker", "Hacker", (50, 245, 100), (140, 255, 170), (10, 70, 30), (20, 80, 40), (10, 50, 24))
 TEMA_ARQ = "/etc/lsa-tema"
 
 
@@ -136,97 +134,7 @@ def aplica_tema(nome):
     g = globals()
     for var, base, k in TEMA_BASE:
         g[var] = tuple(int(round(b + (c - b) * k)) for b, c in zip(base, t[2]))
-    HACKER[0] = t[0] == "hacker"
     return t[0]
-
-
-# ---- modo hacker: a tela inteira vira verde de fosforo (monitor de terminal antigo).
-# Cada pixel RGB565 passa por uma tabela de 65536 cores (numpy): brilho = canal mais forte -> tom de verde.
-# A tabela e "estavel": o que ja e verde fica igual, entao converter duas vezes nao escurece nada.
-HACKER = [False]
-HK_PULA = [0]             # > 0: o quadro ja foi montado com imagens convertidas (nao converte de novo)
-HK_LUT_ARQ = "/var/cache/lsa/hacker-lut2.npy"
-_HK = {}
-
-
-def hk_lut():
-    lut = _HK.get("lut")
-    if lut is not None:
-        return lut
-    import numpy
-    try:
-        lut = numpy.load(HK_LUT_ARQ)
-        if lut.shape != (65536,) or lut.dtype != numpy.uint16:
-            raise ValueError("tabela errada")
-    except Exception:
-        v = numpy.arange(65536, dtype=numpy.int32)
-        r = ((v >> 11) & 31) * 255 // 31
-        g = ((v >> 5) & 63) * 255 // 63
-        b = (v & 31) * 255 // 31
-        # brilho: metade o canal mais forte, metade a luminancia (vermelho fica mais escuro que branco)
-        lum = numpy.maximum(numpy.maximum(r, g), b) * 50 + r * 15 + g * 29 + b * 6
-        G = numpy.minimum(255, lum * 92 // 10000 + 12)
-        R, B = G * 2 // 10, G * 4 // 10
-        out = (((R >> 3) << 11) | ((G >> 2) << 5) | (B >> 3)).astype(numpy.uint16)
-        lut = out.copy()
-        lut[out] = out
-        try:
-            with open(HK_LUT_ARQ + ".tmp", "wb") as f:
-                numpy.save(f, lut)
-            os.rename(HK_LUT_ARQ + ".tmp", HK_LUT_ARQ)
-        except (IOError, OSError) as ex:
-            print("hacker: %s" % ex, file=sys.stderr)
-    _HK["lut"] = lut
-    return lut
-
-
-def hk_filtra(sup, rets=None):
-    """Converte para verde de fosforo (so a area dos retangulos; sem rets, a superficie toda)."""
-    if sup is None or sup.get_bitsize() != 16:
-        return
-    px = v = None
-    try:
-        import pygame.surfarray
-        lut = hk_lut()
-        tela = sup.get_rect()
-        px = pygame.surfarray.pixels2d(sup)
-        for r in (rets or [tela]):
-            r = pygame.Rect(r).clip(tela)
-            if r.w > 0 and r.h > 0:
-                v = px[r.x:r.right, r.y:r.bottom]
-                v[...] = lut.take(v)
-                v = None
-    except Exception as ex:                      # sem numpy ou erro: desliga o filtro, a tela continua
-        print("hacker desligado: %s" % ex, file=sys.stderr)
-        HACKER[0] = False
-    finally:
-        del px, v                                # solta a trava da superficie
-
-
-_UPDATE, _FLIP = pygame.display.update, pygame.display.flip
-
-
-def _hk_update(*a):
-    if HACKER[0] and not HK_PULA[0]:
-        x = a[0] if len(a) == 1 else (a or None)
-        if x is None:
-            rets = None
-        elif isinstance(x, list):
-            rets = [r for r in x if r]
-        else:
-            rets = [x]
-        if rets is None or rets:
-            hk_filtra(pygame.display.get_surface(), rets)
-    return _UPDATE(*a)
-
-
-def _hk_flip():
-    if HACKER[0] and not HK_PULA[0]:
-        hk_filtra(pygame.display.get_surface())
-    return _FLIP()
-
-
-pygame.display.update, pygame.display.flip = _hk_update, _hk_flip
 
 
 def le_tema():
@@ -255,42 +163,6 @@ def le_conf(chave, padrao=""):
 
 PC_MAC = le_conf("PC_MAC")             # placa de rede do PC: Wake-on-LAN (vazio = botao nao faz nada)
 LOCAL_NOME = le_conf("LOCAL_NOME", "Porto Alegre")    # nome do lugar no relogio de mesa (app Clima)
-PET_ARQ = "/var/cache/lsa/pet.json"
-AQUARIO_ARQ = "/var/cache/lsa/aquario.json"      # quando os peixes comeram pela ultima vez
-AQ_FPS = 12                                      # quadros/s do aquario (cada quadro custa ~25 ms de Python)
-# especies: (cor do corpo, cor de detalhe, comprimento, altura, listras, velocidade px/s)
-AQ_PEIXES = (((255, 130, 40), (255, 255, 255), 30, 17, 3, 34),    # palhaco
-             ((60, 120, 255), (255, 220, 60), 34, 20, 0, 30),     # azul de rabo amarelo
-             ((47, 212, 139), (20, 110, 80), 28, 15, 1, 38),      # verde Sangalli
-             ((255, 215, 60), (230, 120, 30), 24, 19, 0, 24),     # amarelo redondinho
-             ((90, 170, 255), (255, 70, 90), 14, 7, 1, 46),       # neon (cardume)
-             ((90, 170, 255), (255, 70, 90), 14, 7, 1, 46),
-             ((90, 170, 255), (255, 70, 90), 14, 7, 1, 46))
-AQ_CARDUME = (4, 5, 6)                           # indices que seguem o primeiro neon
-PET_CORPO = (".......a........",
-             ".......o........",
-             "....oooooooo....",
-             "...obbbbbbbbo...",
-             "..obllbbbbbbbo..",
-             "..oblbbbbbbbbo..",
-             ".obbbbbbbbbbbbo.",
-             ".obbbbbbbbbbbbo.",
-             ".obbbbbbbbbbbbo.",
-             ".obbbbbbbbbbbbo.",
-             "..obbbbbbbbbbo..",
-             "...oobbbbbboo...",
-             "....oo....oo....")
-PET_OLHOS = {"abertos": ((5, 6), (5, 7), (10, 6), (10, 7)),
-             "fechados": ((4, 7), (5, 7), (10, 7), (11, 7)),
-             "felizes": ((4, 7), (5, 6), (6, 7), (9, 7), (10, 6), (11, 7)),
-             "lado": ((6, 6), (6, 7), (11, 6), (11, 7))}
-PET_BOCA = {"sorriso": ((6, 9), (7, 10), (8, 10), (9, 9)),
-            "aberta": ((7, 9), (8, 9), (7, 10), (8, 10)),
-            "triste": ((6, 10), (7, 9), (8, 9), (9, 10)),
-            "o": ((7, 10), (8, 10))}
-PIX_CORACAO = (".x.x.", "xxxxx", "xxxxx", ".xxx.", "..x..")
-PIX_NOTA = ("..xx", "..x.", "..x.", "xxx.", "xx..")
-PIX_Z = ("xxxx", "..x.", ".x..", "xxxx")
 
 
 def acorda_pc(mac=PC_MAC):
@@ -387,7 +259,7 @@ SP_PILULA = (31, 39, 49)
 SP_VOL_MENOS = (350, 229, 40, 36)          # pilula do volume: [ - | 95% | + ]
 SP_VOL_MAIS = (432, 229, 40, 36)
 AFUNDA = ("bloco", "compacto", "vivo", "mini", "destaque", "vazio", "barra", "simples")   # estilos que afundam ao tocar
-TELA_CHEIA = ("galeria", "relogio", "aquario", "f1", "f1tab", "f1pil", "spotify", "pc")
+TELA_CHEIA = ("galeria", "relogio", "f1", "f1tab", "f1pil", "spotify", "pc")
 PC_COR = {"fps": (250, 205, 70), "cpu": (72, 170, 255), "gpu": (118, 200, 60), "ram": (176, 140, 255)}
 PC_CARTAO = ((30, 38, 48), (21, 27, 35))     # sem o topo padrao
 PC_PAGINA = (8, 64, 464, 190)                # pagina 3 da tela inicial: o monitor inteiro
@@ -573,7 +445,6 @@ def nome_rom(arq):
 PAG_ARQ = os.environ.get("LSA_PAGINA", "/tmp/lsa-inicio-pag")      # pagina da tela inicial (volta nela depois do jogo/C-2)
 REL_ENTRADA = 1.1                    # segundos da animacao de entrada do app Clima (relogio)
 PAGINAS_INICIO = 5                  # 1: apps  2: Spotify  3: Monitor do PC  4: Ligar o PC  5: Atalhos e Discord
-                                    # (5: Aquario foi tirado em 2026-12-10; o codigo ficou, sem uso)
 NOT_POR_PAG = 3
 ARRASTO_MIN = 45                     # pixels na horizontal para contar como deslizar
 
@@ -1879,7 +1750,7 @@ class Tela(object):
                 return [Botao(PC_PAGINA, "pc", "Monitor do PC", "monitor", ACENTO_SUAVE, estilo="nada")]
             if self.inicio_pag == 3:      # botao grande de ligar o PC
                 return [Botao((10, INI_Y, 460, INI_ALT), "ligarpc", "Ligar o PC", "desligar", estilo="nada")]
-            if self.inicio_pag == 4:      # dois cartoes: Atalhos do PC e Discord (o aquario saiu daqui)
+            if self.inicio_pag == 4:      # dois cartoes: Atalhos do PC e Discord
                 return [Botao((10, INI_Y, 226, INI_ALT), "atalhos", "Atalhos do PC", "pc", estilo="nada"),
                         Botao((244, INI_Y, 226, INI_ALT), "discord", "Discord", "discord", DISCORD_COR, estilo="nada")]
             if len(pag) > 4:              # grade 3 x 2 com icone ao lado do nome
@@ -2016,8 +1887,6 @@ class Tela(object):
             return out
         if self.modo == "futebol":
             return [Botao((10, 226, 148, 40), "voltar", "Voltar", "voltar", BRANCO, estilo="simples")]
-        if self.modo == "aquario":
-            return [Botao((6, 4, 46, 42), "voltar", "", "voltar", (230, 240, 250), estilo="sp_icone")]
         if self.modo == "atalhos":
             # tudo desenhado ao vivo em desenha_atalhos (botoes redondos e pilulas); aqui so as areas de toque
             return [Botao(self.at_ret(i), "at:" + k, rot, None, estilo="nada") for i, (k, rot, _ic, _c) in enumerate(AT_BLOCOS)] + \
@@ -2195,9 +2064,6 @@ class Tela(object):
                 continue
             elif b.chave == "ligarpc":
                 self.desenha_ligar_pc(s, r, agora)
-                continue
-            elif b.chave == "aquario":
-                self.desenha_aquario(s, r, False)
                 continue
             elif b.chave in ("atalhos", "discord"):
                 self.desenha_at_bloco(s, b)
@@ -2455,27 +2321,16 @@ class Tela(object):
             self.efeito_doispontos(agora)
         if not self.anima_ativa():
             return
-        if HACKER[0]:                                 # hacker: 6 quadros/s (a conversao para verde custa CPU)
-            q = int(agora * 6)
-            if q == getattr(self, "_hk_q", None):
-                return
-            self._hk_q = q
         for ef in self.efeitos:
             try:
                 if ef[0] == "brilho":
-                    HK_PULA[0] += 1                # o reflexo sai da tela ja convertida
-                    try:
-                        self.efeito_brilho(agora, ef[1])
-                    finally:
-                        HK_PULA[0] -= 1
+                    self.efeito_brilho(agora, ef[1])
                 elif ef[0] == "eq":
                     self.efeito_eq(agora, ef[1], ef[2])
                 elif ef[0] == "sp_barra":
                     self.efeito_sp_barra(agora, *ef[1:])
                 elif ef[0] == "pulso":
                     self.efeito_pulso(agora, *ef[1:])
-                elif ef[0] == "aquario":
-                    self.efeito_aquario(agora, ef[1], ef[2])
                 elif ef[0] == "ponto":
                     self.efeito_ponto(agora, ef[1], ef[2])
                 elif ef[0] == "clima":
@@ -3038,499 +2893,6 @@ class Tela(object):
         self.escreve(l1, self.f_med, c1, (cx, r.bottom - 58), "centro", s)
         self.escreve(self.cabe(l2, (self.f_peq,), r.w - 20)[0], self.f_peq, CINZA, (cx, r.bottom - 34), "centro", s)
 
-    # ---- pagina 5: o bichinho Bit
-    def pet_dados(self):
-        if getattr(self, "_pet", None) is None:
-            self._pet = self.le_json(PET_ARQ) or {}
-            if "f" not in self._pet:
-                self._pet = {"f": 80.0, "t": time.time()}
-        return self._pet
-
-    def pet_felicidade(self, agora):
-        d = self.pet_dados()
-        return max(0.0, min(100.0, d["f"] - max(0.0, agora - d["t"]) / 3600.0 * 4))   # cai 4% por hora
-
-    def pet_estado(self, agora):
-        """(estado, felicidade, jogo): feliz (carinho), danca (musica), jogo, dorme, triste ou normal."""
-        f = int(self.pet_felicidade(agora))
-        pc = getattr(self, "_pc", None) or {}
-        jogo = (pc.get("fps") or {}).get("jogo") if pc.get("ok") else None
-        if agora - getattr(self, "_pet_toque", 0) < 6:
-            est = "feliz"
-        elif self.sp_estado().get("ok") and self.sp_estado().get("tocando"):
-            est = "danca"
-        elif jogo:
-            est = "jogo"
-        elif time.localtime(agora).tm_hour < 7 and agora - self.ultimo_uso > 60:
-            est = "dorme"
-        elif f < 30:
-            est = "triste"
-        else:
-            est = "normal"
-        return (est, f, jogo)
-
-    def pet_carinho(self):
-        agora = time.time()
-        d = self.pet_dados()
-        d["f"], d["t"] = min(100.0, self.pet_felicidade(agora) + 8), agora
-        self._pet_toque = agora
-        try:
-            with open(PET_ARQ + ".tmp", "w") as f:
-                json.dump(d, f)
-            os.rename(PET_ARQ + ".tmp", PET_ARQ)
-        except (IOError, OSError) as ex:
-            print("pet: %s" % ex, file=sys.stderr)
-
-    def pet_sprite(self, olhos, boca, rosado):
-        k = ("pet", olhos, boca, rosado, CIANO)
-        img = self.icones.get(k)
-        if img is None:
-            E = 7
-            img = pygame.Surface((16 * E, len(PET_CORPO) * E), pygame.SRCALPHA, 32)
-            img.fill((0, 0, 0, 0))
-            cores = {"o": mistura(CIANO, (0, 0, 0), 0.55), "b": CIANO, "l": mistura(CIANO, (255, 255, 255), 0.55),
-                     "a": (250, 205, 70)}
-            for y, linha in enumerate(PET_CORPO):
-                for x, ch in enumerate(linha):
-                    if ch in cores:
-                        img.fill(tuple(cores[ch]) + (255,), (x * E, y * E, E, E))
-            for x, y in PET_OLHOS[olhos] + PET_BOCA[boca]:
-                img.fill((18, 22, 28, 255), (x * E, y * E, E, E))
-            if olhos == "abertos":                    # brilho no olho
-                for x, y in ((5, 6), (10, 6)):
-                    img.fill((255, 255, 255, 255), (x * E, y * E, 3, 3))
-            if rosado:
-                for x, y in ((3, 9), (12, 9)):
-                    img.fill((255, 130, 150, 255), (x * E, y * E, E, E))
-            self.icones[k] = img
-        return img
-
-    def pixels(self, s, desenho, x, y, e, cor):
-        for j, linha in enumerate(desenho):
-            for i, ch in enumerate(linha):
-                if ch == "x":
-                    s.fill(cor, (int(x) + i * e, int(y) + j * e, e, e))
-
-    # ---- aquario: pagina 5 da tela inicial (bloco vivo) e tela cheia (toque = comida)
-    def aq_noite(self):
-        agora = time.time()
-        if agora - getattr(self, "_aq_noite_em", 0) > 5:
-            h = time.localtime(agora).tm_hour
-            self._aq_noite, self._aq_noite_em = h >= 19 or h < 6, agora
-        return self._aq_noite
-
-    def aq_fundo(self, tam, arredondado):
-        """Agua em degrade, raios de luz, areia, pedras (fica em cache: uma por tamanho/dia-noite)."""
-        noite = self.aq_noite()
-        k = ("aq_fundo", tam, arredondado, noite, FUNDO)
-        if k in self.icones:
-            return self.icones[k]
-        w, h = tam
-        f = pygame.Surface((w, h))
-        cima, baixo = ((14, 40, 78), (4, 14, 32)) if noite else ((40, 140, 200), (10, 52, 102))
-        for y in range(h):
-            f.fill(mistura(cima, baixo, y / float(h)), (0, y, w, 1))
-        luz = pygame.Surface((w, h), pygame.SRCALPHA, 32)           # raios de luz vindos da superficie
-        for i, x0 in enumerate((0.12, 0.34, 0.58, 0.8)):
-            x0 = int(w * x0)
-            larg = 18 + 10 * (i % 2)
-            pygame.draw.polygon(luz, (255, 255, 255, 16 if noite else 26),
-                                [(x0, 0), (x0 + larg, 0), (x0 + larg + 70, h), (x0 + 40, h)])
-        f.blit(luz, (0, 0))
-        areia_y = h - self.aq_areia(h)
-        cor_a, cor_b = ((70, 64, 52), (44, 40, 34)) if noite else ((214, 186, 128), (160, 132, 86))
-        pontos = [(0, h)]
-        for x in range(0, w + 8, 8):
-            pontos.append((x, areia_y + int(3 * math.sin(x * 0.045) + 2 * math.sin(x * 0.11))))
-        pontos.append((w, h))
-        pygame.draw.polygon(f, cor_a, pontos)
-        sorte = random.Random(5)
-        for _ in range(w // 3):
-            x, y = sorte.randint(0, w - 1), sorte.randint(areia_y + 4, h - 1)
-            f.set_at((x, y), mistura(cor_a, cor_b, sorte.random()))
-        for x, rw, rh, c in ((0.08, 34, 18, (110, 110, 120)), (0.15, 20, 12, (90, 92, 104)),
-                             (0.86, 40, 22, (100, 104, 116))):
-            c = mistura(c, (0, 0, 0), 0.5) if noite else c
-            rr = pygame.Rect(int(w * x) - rw // 2, areia_y - rh // 2 + 4, rw, rh)
-            pygame.draw.ellipse(f, c, rr)
-            pygame.draw.ellipse(f, mistura(c, (255, 255, 255), 0.25), rr.inflate(-rw // 2, -rh // 2).move(-3, -3))
-        pygame.draw.ellipse(f, (60, 64, 74), (int(w * 0.79) - 7, areia_y - 3, 14, 7))     # pedra do aerador
-        # bauzinho de tesouro na areia
-        bx, by = int(w * 0.66), areia_y - 6
-        bau = (120, 74, 34) if not noite else (70, 44, 22)
-        f.fill(bau, (bx, by, 26, 14))
-        pygame.draw.ellipse(f, mistura(bau, (255, 255, 255), 0.15), (bx, by - 6, 26, 12))
-        f.fill((230, 190, 60) if not noite else (130, 110, 40), (bx + 11, by + 2, 4, 5))
-        if arredondado:
-            canto = pygame.Surface((w, h))
-            canto.fill(FUNDO)
-            ret_arredondado(canto, (255, 0, 255), (0, 0, w, h), 12)
-            canto.set_colorkey((255, 0, 255))
-            f.blit(canto, (0, 0))
-            ret_arredondado(f, (70, 130, 170) if not noite else (40, 64, 96), (0, 0, w, h), 12, 1)
-        f = f.convert()
-        self.icones[k] = f
-        return f
-
-    def aq_areia(self, h):
-        return max(18, int(h * 0.12))
-
-    def aq_peixe_spr(self, esp, quadro, esquerda):
-        """Peixe desenhado em 2x e reduzido (bordas suaves); 4 quadros de rabo balancando."""
-        k = ("aq_peixe", esp, quadro, esquerda)
-        if k in self.icones:
-            return self.icones[k]
-        cor, det, L, A, listras, _vel = AQ_PEIXES[esp]
-        if esquerda:
-            spr = pygame.transform.flip(self.aq_peixe_spr(esp, quadro, False), True, False)
-            self.icones[k] = spr
-            return spr
-        e = 2
-        cw, ch = int(L * 1.45) * e, int(A * 1.7) * e
-        s = pygame.Surface((cw, ch), pygame.SRCALPHA, 32)
-        cy = ch // 2
-        corpo = pygame.Rect(int(L * 0.4 * e), cy - A * e // 2, L * e, A * e)
-        escuro = mistura(cor, (0, 0, 0), 0.35)
-        cauda = det if esp in (1,) else mistura(cor, det, 0.3)
-        balanco = math.sin(quadro * math.pi / 2) * A * 0.22 * e
-        ta = A * 0.5 * e
-        tx = int(L * 0.5 * e)
-        pygame.draw.polygon(s, cauda, [(tx, cy), (2, cy - ta + balanco), (int(L * 0.12 * e), cy + balanco * 0.3),
-                                       (2, cy + ta + balanco)])
-        # barbatana de cima
-        pygame.draw.polygon(s, escuro, [(corpo.x + corpo.w * 0.3, corpo.y + 4), (corpo.x + corpo.w * 0.45, corpo.y - A * 0.35 * e),
-                                        (corpo.x + corpo.w * 0.7, corpo.y + 4)])
-        pygame.draw.ellipse(s, cor, corpo)
-        barriga = pygame.Rect(corpo.x + corpo.w // 6, corpo.centery, corpo.w * 2 // 3, corpo.h // 2 - 2)
-        pygame.draw.ellipse(s, mistura(cor, (255, 255, 255), 0.28), barriga)
-        for i in range(listras):
-            fx = (i + 1) / float(listras + 1) * 0.8 + 0.05
-            x = corpo.x + int(corpo.w * fx)
-            meia = int(corpo.h / 2.0 * math.sqrt(max(0.0, 1 - (2 * fx - 1) ** 2))) - 2
-            if meia > 2:
-                pygame.draw.ellipse(s, det, (x - 2 * e, corpo.centery - meia, 4 * e if A > 10 else 3 * e, meia * 2))
-        pygame.draw.ellipse(s, escuro, corpo, e)
-        # barbatana do lado (balanca junto)
-        pygame.draw.polygon(s, escuro, [(corpo.x + corpo.w * 0.45, corpo.centery + 2),
-                                        (corpo.x + corpo.w * 0.33, corpo.centery + A * 0.3 * e - balanco * 0.4),
-                                        (corpo.x + corpo.w * 0.55, corpo.centery + 3)])
-        # olho
-        ox, oy, orr = corpo.x + int(corpo.w * 0.8), corpo.centery - A * e // 7, max(3, A * e // 6)
-        pygame.draw.circle(s, (255, 255, 255), (ox, oy), orr)
-        pygame.draw.circle(s, (10, 14, 20), (ox + 1, oy), max(2, orr * 3 // 5))
-        spr = pygame.transform.smoothscale(s, (cw // e, ch // e)).convert_alpha()
-        self.icones[k] = spr
-        return spr
-
-    def aq_bolha_spr(self, d):
-        k = ("aq_bolha", d)
-        if k not in self.icones:
-            s = pygame.Surface((d * 2 + 2, d * 2 + 2), pygame.SRCALPHA, 32)
-            pygame.draw.circle(s, (200, 235, 255, 70), (d + 1, d + 1), d)
-            pygame.draw.circle(s, (220, 245, 255, 200), (d + 1, d + 1), d, 1)
-            s.fill((255, 255, 255, 230), (d - d // 3, d - d // 3, max(1, d // 2), max(1, d // 2)))
-            self.icones[k] = s.convert_alpha()
-        return self.icones[k]
-
-    def aq_estado(self, area):
-        """Simulacao em coordenadas da area atual; trocar de area (bloco <-> tela cheia) reescala."""
-        aq = getattr(self, "_aq", None)
-        if aq is None:
-            sorte = random.Random()
-            peixes = []
-            for i, esp in enumerate(AQ_PEIXES):
-                p = {"esp": i, "x": sorte.uniform(0.15, 0.85) * area.w, "y": sorte.uniform(0.2, 0.7) * area.h,
-                     "vx": sorte.choice((-1, 1)) * esp[5] * 0.5, "vy": 0.0, "alvo": None, "troca": 0,
-                     "esq": False, "fase": sorte.random() * 6.3, "foge": 0}
-                peixes.append(p)
-            dados = self.le_json(AQUARIO_ARQ) or {}
-            aq = self._aq = {"area": pygame.Rect(area), "peixes": peixes, "comida": [], "bolhas": [], "coluna": [],
-                             "sujo": [], "t": time.time(), "bolha_em": 0, "comeu": dados.get("comeu", 0),
-                             "rnd": sorte, "quadro": 0}
-        velha = aq["area"]
-        if velha.size != area.size:
-            fx, fy = area.w / float(velha.w), area.h / float(velha.h)
-            for p in aq["peixes"]:
-                p["x"], p["y"], p["alvo"] = p["x"] * fx, p["y"] * fy, None
-            aq["comida"] = [[c[0] * fx, c[1] * fy, c[2]] for c in aq["comida"]]
-            aq["bolhas"], aq["coluna"] = [], []
-        if velha != area:
-            aq["sujo"] = []
-        aq["area"] = pygame.Rect(area)
-        return aq
-
-    def desenha_aquario(self, s, area, cheia):
-        """Parte parada (agua, areia, pedras) na base; os peixes vem no efeito 'aquario'."""
-        s.blit(self.aq_fundo(area.size, not cheia), area.topleft)
-        if cheia:
-            for b in self.botoes():
-                self.desenha_botao(s, b)
-            agora = time.time()
-            if agora > RELOGIO_OK:
-                self.escreve(time.strftime("%H:%M", time.localtime(agora)), self.f_gra, BRANCO, (W - 14, 8),
-                             "dir", s)
-            comeu = self.aq_estado(area)["comeu"]
-            if not comeu or agora - comeu > 8 * 3600:
-                txt, cor = "os peixes estão com fome · toque na água", (255, 220, 120)
-            else:
-                horas = int((agora - comeu) // 3600)
-                txt = "alimentados há %s" % ("%d h" % horas if horas else "pouco")
-                cor = (200, 225, 245)
-            self.escreve(txt, self.f_peq, cor, (60, 18), sup=s)
-        else:
-            self.escreve("Aquário", self.f_med, BRANCO, (area.x + 14, area.y + 10), sup=s)
-            self.escreve("toque para dar comida", self.f_peq, (200, 225, 245), (area.x + 14, area.y + 32), sup=s)
-        self._ef.append(("aquario", pygame.Rect(area), cheia))
-
-    def aq_comida(self, pos):
-        aq = getattr(self, "_aq", None)
-        if aq is None:
-            return
-        a = aq["area"]
-        x, y = pos[0] - a.x, pos[1] - a.y
-        r = aq["rnd"]
-        for i in range(3):
-            aq["comida"].append([min(a.w - 6, max(6, x + r.uniform(-10, 10))), max(4, min(y, 30) - i * 5), time.time()])
-        for p in aq["peixes"]:                      # tocar em cima de um peixe: ele foge rapido
-            if math.hypot(p["x"] - x, p["y"] - y) < 28:
-                p["foge"] = time.time() + 0.8
-                p["vx"] = (1 if p["x"] >= x else -1) * 160
-        self.aq_som([(1500, 0.012), (1250, 0.012), (1050, 0.012), (880, 0.014), (720, 0.02)])
-
-    def aq_som(self, notas):
-        """Som no buzzer em outra thread (a animacao nao trava); um som por vez."""
-        if not self.hw or getattr(self, "_aq_tocando", False) or getattr(self, "morse_tocando", False):
-            return
-        import threading
-        self._aq_tocando = True
-
-        def roda():
-            try:
-                for f, d in notas:
-                    self.hw.som(f)
-                    time.sleep(d)
-                self.hw.som(0)
-            finally:
-                self._aq_tocando = False
-        t = threading.Thread(target=roda)
-        t.daemon = True
-        t.start()
-
-    def aq_passo(self, aq, agora, dt):
-        a, r = aq["area"], aq["rnd"]
-        areia = a.h - self.aq_areia(a.h)
-        noite = self.aq_noite()
-        lento = 0.6 if noite else 1.0
-        # comida afunda balancando; some 25 s depois de chegar na areia
-        viva = []
-        for c in aq["comida"]:
-            if c[1] < areia - 3:
-                c[1] += 22 * dt
-                c[0] += math.sin(agora * 3 + c[2]) * 6 * dt
-            if agora - c[2] < 40:
-                viva.append(c)
-        aq["comida"] = viva
-        lider = aq["peixes"][AQ_CARDUME[0]]
-        for p in aq["peixes"]:
-            cor, det, L, A, listras, vel = AQ_PEIXES[p["esp"]]
-            vel *= lento
-            alvo = None
-            if aq["comida"]:
-                c = min(aq["comida"], key=lambda c: (c[0] - p["x"]) ** 2 + (c[1] - p["y"]) ** 2)
-                alvo, vel = (c[0], c[1]), vel * 2.4
-            elif p["esp"] in AQ_CARDUME[1:]:
-                k = AQ_CARDUME.index(p["esp"])
-                alvo = (lider["x"] - (14 + 8 * k) * (1 if lider["vx"] > 0 else -1), lider["y"] + (k - 1.5) * 9)
-                vel *= 1.3
-            else:
-                if p["alvo"] is None or agora > p["troca"] or math.hypot(p["alvo"][0] - p["x"], p["alvo"][1] - p["y"]) < 10:
-                    p["alvo"] = (r.uniform(20, a.w - 20), r.uniform(a.h * 0.15, areia - A - 4))
-                    p["troca"] = agora + r.uniform(4, 9)
-                alvo = p["alvo"]
-            if agora < p["foge"]:
-                vel *= 4
-            else:
-                dx, dy = alvo[0] - p["x"], alvo[1] - p["y"]
-                d = math.hypot(dx, dy) or 1.0
-                ax, ay = dx / d * vel, dy / d * vel * 0.6
-                k = min(1.0, dt * 2.2)
-                p["vx"] += (ax - p["vx"]) * k
-                p["vy"] += (ay - p["vy"]) * k
-            p["x"] += p["vx"] * dt
-            p["y"] += (p["vy"] + math.sin(agora * 1.7 + p["fase"]) * 4) * dt
-            p["x"] = min(a.w - L * 0.5, max(L * 0.5, p["x"]))
-            p["y"] = min(areia - A * 0.6, max(A * 0.8, p["y"]))
-            if abs(p["vx"]) > 4:
-                p["esq"] = p["vx"] < 0
-            # comeu?
-            for c in aq["comida"]:
-                if math.hypot(c[0] - (p["x"] + (-L if p["esq"] else L) * 0.45), c[1] - p["y"]) < 9:
-                    aq["comida"].remove(c)
-                    aq["comeu"] = agora
-                    aq["bolhas"].append([p["x"], p["y"] - 4, 2, agora])
-                    self.aq_som([(2300, 0.02), (0, 0.03), (2800, 0.025)])
-                    if agora - getattr(self, "_aq_salvo", 0) > 30:
-                        self._aq_salvo = agora
-                        try:
-                            with open(AQUARIO_ARQ, "w") as f:
-                                json.dump({"comeu": agora}, f)
-                        except (IOError, OSError):
-                            pass
-                    break
-            if r.random() < dt * 0.04:                      # bolhinha de vez em quando
-                aq["bolhas"].append([p["x"] + (-L if p["esq"] else L) * 0.5, p["y"], 2, agora])
-        # bolhas do aerador (canto direito, perto da pedra): ficam numa coluna so
-        if agora - aq["bolha_em"] > 0.6:
-            aq["bolha_em"] = agora
-            aq["coluna"].append([a.w * 0.79 + r.uniform(-3, 3), areia - 2, r.choice((2, 3, 3, 4, 5)), agora])
-        for lista, limite in ((aq["bolhas"], 8), (aq["coluna"], 14)):
-            for b in lista:
-                b[1] -= (26 + b[2] * 5) * dt
-            lista[:] = [b for b in lista if b[1] > 6][-limite:]
-
-    def efeito_aquario(self, agora, area, cheia):
-        aq = self.aq_estado(area)
-        if agora - aq["t"] < 1.0 / AQ_FPS:
-            return
-        dt = min(0.2, agora - aq["t"])
-        aq["t"] = agora
-        self.aq_passo(aq, agora, dt)
-        s = self.sup
-        dentro = area.inflate(-4, -4)
-        areia_y = area.bottom - self.aq_areia(area.h)
-        noite = self.aq_noite()
-        # partes fixas do quadro (algas e coluna de bolhas): calculadas 1x por area / dia-noite
-        fixo = aq.get("fixo")
-        if fixo is None or fixo[0] != (tuple(area), noite):
-            algas = []
-            for i, (fx, alt, cor) in enumerate(((0.05, 0.42, (40, 160, 80)), (0.22, 0.3, (60, 190, 90)),
-                                                (0.5, 0.36, (30, 140, 90)), (0.95, 0.46, (50, 170, 70)))):
-                x0, h = area.x + int(area.w * fx), int(area.h * alt)
-                ys = [areia_y + 2 - int(h * k / 6.0) for k in range(7)]
-                algas.append((x0, ys, i * 1.7, mistura(cor, (0, 0, 0), 0.45) if noite else cor))
-            colx = area.x + int(area.w * 0.79)
-            coluna = pygame.Rect(colx - 10, area.y + 4, 20, areia_y - area.y - 2).clip(dentro)
-            caixas = [pygame.Rect(x0 - 12, ys[-1] - 6, 24, ys[0] - ys[-1] + 8).clip(dentro)
-                      for x0, ys, _f, _c in algas]
-            fixo = aq["fixo"] = ((tuple(area), noite), algas, coluna, caixas)
-        _k, algas, coluna, caixas = fixo
-        desenhos = []
-        spr = []
-        for c in aq["comida"]:
-            x, y = area.x + int(c[0]) - 2, area.y + int(c[1]) - 2
-            spr.append((None, (x, y)))
-            desenhos.append(pygame.Rect(x, y, 5, 5))
-        for p in aq["peixes"]:
-            quadro = int(agora * (4 + abs(p["vx"]) * 0.12) + p["fase"]) % 4
-            img = self.aq_peixe_spr(p["esp"], quadro, p["esq"])
-            w, h = img.get_size()
-            pos = (area.x + int(p["x"]) - w // 2, area.y + int(p["y"]) - h // 2)
-            spr.append((img, pos))
-            desenhos.append(pygame.Rect(pos[0], pos[1], w, h))
-        for lista in (aq["bolhas"], aq["coluna"]):
-            for b in lista:
-                img = self.aq_bolha_spr(b[2])
-                spr.append((img, (area.x + int(b[0] + math.sin(agora * 4 + b[3] * 7) * 2) - b[2],
-                                  area.y + int(b[1]))))
-        for b in aq["bolhas"]:
-            desenhos.append(pygame.Rect(area.x + int(b[0]) - b[2] - 4, area.y + int(b[1]) - 2, b[2] * 2 + 10,
-                                        b[2] * 2 + 8))
-        sujos = [r.clip(dentro) for r in aq["sujo"] + desenhos]
-        sujos = [r for r in sujos if r.w > 0] + caixas + [coluna]
-        s.set_clip(dentro)
-        base = self.base
-        for r in sujos:
-            s.blit(base, r, r)
-        linhas, linha = pygame.draw.lines, pygame.draw.line
-        sen = math.sin
-        for x0, ys, fase, cor in algas:
-            pts = [(x0 + int(sen(agora * 1.3 + fase + k * 0.3667) * 1.1667 * k), ys[k]) for k in range(7)]
-            linhas(s, cor, False, pts, 5)
-            linha(s, cor, pts[1], (pts[1][0] + 7, pts[1][1] - 6), 3)
-            linha(s, cor, pts[3], (pts[3][0] - 7, pts[3][1] - 6), 3)
-            linha(s, cor, pts[5], (pts[5][0] + 7, pts[5][1] - 6), 3)
-        blit, fill = s.blit, s.fill
-        for img, pos in spr:
-            if img is None:
-                fill((150, 90, 50), (pos[0], pos[1], 4, 4))
-                fill((200, 140, 80), (pos[0], pos[1], 2, 2))
-            else:
-                blit(img, pos)
-        s.set_clip(None)
-        aq["sujo"] = desenhos
-        pygame.display.update(sujos)
-
-    def desenha_pet(self, s, r, agora):
-        ret_gradiente(s, r, PC_CARTAO[0], PC_CARTAO[1], 14)
-        ret_arredondado(s, (44, 54, 66), r, 14, 1)
-        est, f, jogo = self.pet_estado(agora)
-        x = r.x + 250
-        self.escreve("Bit", self.f_lsa, BRANCO, (x, r.y + 16), sup=s)
-        e = self.sp_estado()
-        frase = {"feliz": "Adorou o carinho!",
-                 "danca": "Dançando %s" % (e.get("titulo") or "a música"),
-                 "jogo": "Torcendo por você no %s" % (jogo or "jogo"),
-                 "dorme": "Dormindo... não acorda ele",
-                 "triste": "Com saudade. Faz um carinho?",
-                 "normal": saudacao().rstrip("!") + "! Tudo tranquilo por aqui"}[est]
-        for i, l in enumerate(self.quebra(frase, self.f_med, r.right - 16 - x, 2)):
-            self.escreve(l, self.f_med, (215, 222, 232), (x, r.y + 70 + i * 22), sup=s)
-        self.escreve("Felicidade", self.f_peq_n, CINZA, (x, r.y + 122), sup=s)
-        self.escreve("%d%%" % f, self.f_peq_n, BRANCO, (r.right - 16, r.y + 122), "dir", s)
-        barra = pygame.Rect(x, r.y + 140, r.right - 16 - x, 8)
-        ret_arredondado(s, (44, 54, 66), barra, 4)
-        cor = (255, 110, 150) if f >= 30 else (255, 150, 60)
-        if f:
-            ret_arredondado(s, cor, (barra.x, barra.y, max(8, barra.w * f // 100), 8), 4)
-        self.escreve("toque nele para fazer carinho", self.f_peq, CINZA, (x, r.bottom - 30), sup=s)
-        area = pygame.Rect(r.x + 8, r.y + 8, 226, r.h - 16)
-        self._ef.append(("pet", area, r.x + 121, r.bottom - 34, est))
-
-    def efeito_pet(self, agora, area, cx, chao, est):
-        s = self.sup
-        s.set_clip(area)
-        s.blit(self.base, area.topleft, area)
-        fundo = tuple(self.base.get_at((area.x + 4, area.y + 4))[:3])
-        dx, olhos, boca, rosado = 0, "abertos", "sorriso", False
-        if est == "feliz":
-            dy = -int(abs(math.sin(agora * 7)) * 16)
-            olhos, boca, rosado = "felizes", "aberta", True
-        elif est == "danca":
-            dx = int(math.sin(agora * 4) * 12)
-            dy = -int(abs(math.sin(agora * 8)) * 7)
-            olhos, boca = "felizes", ("aberta" if int(agora * 4) % 2 else "sorriso")
-        elif est == "dorme":
-            dy = int(round(math.sin(agora * 1.2) * 2))
-            olhos, boca = "fechados", "o"
-        elif est == "triste":
-            dy, boca = int(round(math.sin(agora) * 1)), "triste"
-        elif est == "jogo":
-            dy, olhos = int(round(math.sin(agora * 2) * 2)), "lado"
-        else:
-            dy = int(round(math.sin(agora * 2) * 3))
-            if agora % 4.0 < 0.15:
-                olhos = "fechados"
-        spr = self.pet_sprite(olhos, boca, rosado)
-        w, h = spr.get_size()
-        sw = max(30, 84 + dy * 2)
-        pygame.draw.ellipse(s, mistura(fundo, (0, 0, 0), 0.4), (cx - sw // 2 + dx, chao - 5, sw, 11))
-        s.blit(spr, (cx - w // 2 + dx, chao - h + 4 + dy))
-        topo = chao - h
-        for i in range(3):
-            fr = (agora * 0.7 + i / 3.0) % 1.0
-            if est == "feliz":
-                self.pixels(s, PIX_CORACAO, cx - 52 + i * 40 + 5 * math.sin(agora * 3 + i), topo - fr * 46, 3,
-                            mistura(fundo, (255, 110, 150), 1 - fr))
-            elif est == "danca":
-                self.pixels(s, PIX_NOTA, cx - 70 + i * 60, topo + 10 - fr * 50, 3,
-                            mistura(fundo, SPOTIFY_VERDE, 1 - fr))
-            elif est == "dorme":
-                fr = (agora * 0.35 + i / 3.0) % 1.0
-                self.pixels(s, PIX_Z, cx + 40 + fr * 26, topo + 14 - fr * 50, 2 + i % 2,
-                            mistura(fundo, (190, 200, 255), 1 - fr))
-        s.set_clip(None)
-        pygame.display.update(area)
-
     def efeito_eq(self, agora, x, yb):
         """Equalizador de 4 barras ao lado de 'TOCANDO NO PC': segue o som do Spotify (nivel que a
         ponte do PC manda 25x/s). Sem a ponte nova, volta a animacao de enfeite."""
@@ -3754,13 +3116,7 @@ class Tela(object):
 
     def muda_tema(self, nome):
         """Troca a cor do sistema, grava a escolha e joga fora as telas prontas (montam de novo)."""
-        antes = self.tema
         self.tema = aplica_tema(nome)
-        if self.tema == "hacker" and antes != "hacker":
-            try:
-                self.hk_matrix()
-            except Exception as ex:
-                print("matrix: %s" % ex, file=sys.stderr)
         try:
             with open(TEMA_ARQ + ".tmp", "w") as f:
                 f.write(self.tema)
@@ -3777,79 +3133,6 @@ class Tela(object):
         self.faixa = None
         self.chave_base = None
         self._aquecido_em = 0
-
-    def hk_quadro_matrix(self, s, t, mx):
-        """Um quadro da entrada do modo hacker (t = segundos desde o inicio)."""
-        s.blit(mx["apaga"], (0, 0))                       # rastro: escurece um pouco o quadro anterior
-        cw, ch = mx["cw"], mx["ch"]
-        for i, col in enumerate(mx["cols"]):
-            y = col[0]
-            if y >= 0:
-                s.blit(random.choice(mx["verde"]), (i * cw, y - ch))   # o de tras vira verde
-                s.blit(random.choice(mx["cabeca"]), (i * cw, y))     # a ponta e quase branca
-            col[0] += ch * col[1]
-            if col[0] > H + random.randint(0, 200):
-                col[0] = -random.randint(0, 8) * ch
-        # caixa central com o texto sendo digitado
-        pt = t - 0.8
-        if pt <= 0:
-            return
-        caixa = mx["caixa"]
-        s.fill((0, 0, 0), caixa)
-        pygame.draw.rect(s, (60, 255, 110), caixa, 1)
-        pygame.draw.rect(s, (20, 90, 40), caixa.inflate(-6, -6), 1)
-        y = caixa.y + 14
-        resto = pt * 34                                    # letras por segundo
-        for linha, fonte_l, cor in mx["linhas"]:
-            n = min(len(linha), int(resto))
-            resto -= len(linha) + 6
-            if n <= 0:
-                break
-            img = fonte_l.render(linha[:n], True, cor)
-            s.blit(img, (caixa.x + 16, y))
-            if n < len(linha) or (linha is mx["linhas"][-1][0] and int(t * 3) % 2 == 0):
-                s.fill(cor, (caixa.x + 16 + img.get_width() + 2, y + fonte_l.get_ascent() - 3, 9, 3))
-            y += fonte_l.get_linesize() + 4
-
-    def hk_matrix(self, dur=3.4):
-        """Entrada do modo hacker: chuva de caracteres verdes e 'ACESSO CONCEDIDO'. Toque ou tecla pula."""
-        mono = os.path.join(FONTES, "FreeMonoBold.ttf")
-        fm = (lambda tam: pygame.font.Font(mono, tam)) if os.path.exists(mono) else (lambda tam: fonte(tam, True))
-        f = fm(14)
-        letras = "0123456789ABCDEF$#%&*+=<>/\\{}[]?!:"
-        mx = {"cw": 12, "ch": 15,
-              "verde": [f.render(c, True, (40, 230, 90)) for c in letras],
-              "cabeca": [f.render(c, True, (210, 255, 220)) for c in letras],
-              "cols": [[-random.randint(0, 30) * 15, random.choice((1, 1, 2))] for _ in range(W // 12)],
-              "caixa": pygame.Rect(W // 2 - 170, H // 2 - 52, 340, 104)}
-        apaga = pygame.Surface((W, H))
-        apaga.fill((0, 0, 0))
-        apaga.set_alpha(60)
-        mx["apaga"] = apaga
-        ip = self.ip or "192.168.0.2"
-        mx["linhas"] = [("> ssh root@%s" % ip, fm(15), (60, 230, 100)),
-                        ("> quebrando senha .... ok", fm(15), (60, 230, 100)),
-                        ("ACESSO CONCEDIDO", fm(26), (150, 255, 170))]
-        relogio = pygame.time.Clock()
-        self.sup.fill((0, 0, 0))
-        pygame.event.clear()
-        self.placa.le()
-        HK_PULA[0] += 1                                    # ja desenha em verde: nao precisa converter
-        try:
-            t0 = time.time()
-            while True:
-                t = time.time() - t0
-                if t >= dur:
-                    break
-                pulou = any(ev.type in (pygame.MOUSEBUTTONDOWN, pygame.KEYDOWN) for ev in pygame.event.get())
-                if pulou or self.placa.le():
-                    break
-                self.hk_quadro_matrix(self.sup, t, mx)
-                pygame.display.flip()
-                relogio.tick(20)
-        finally:
-            HK_PULA[0] -= 1
-        pygame.event.clear()
 
     def titulo_modo(self):
         if self.modo == "sistema":
@@ -3942,16 +3225,12 @@ class Tela(object):
                 elif ef[0] in ("sp_barra",):
                     fica.append(ef)
             self._ef = fica
-        if HACKER[0] and sup is self.base:
-            hk_filtra(sup)                       # a tela pronta ja fica verde: o quadro so copia
         if sup is self.base:
             self.efeitos, self.efeitos_de = self._ef, (self.modo, self.inicio_pag)
 
     def _compoe(self, sup):
         if self.modo == "relogio":
             self.desenha_relogio(sup)
-        elif self.modo == "aquario":
-            self.desenha_aquario(sup, pygame.Rect(0, 0, W, H), True)
         else:
             sup.blit(self.monta_tela(), (0, 0))
         if self.modo == "galeria":
@@ -4459,11 +3738,11 @@ class Tela(object):
     def sp_chave(self, agora):
         e = self.sp_estado()
         letra = self.sp_letra(e)
-        # o tempo da musica corre sozinho (efeito sp_barra): so remonta tudo a cada segundo no modo
-        # hacker, ou enquanto segura a musica anterior esperando capa/letra da nova
+        # o tempo da musica corre sozinho (efeito sp_barra): so remonta tudo a cada segundo
+        # enquanto segura a musica anterior esperando capa/letra da nova
         segura = self.modo == "spotify" and self.sp_mostrar() is not e
         return (getattr(self, "_sp", (None,))[0],
-                int(agora * 2) if e.get("tocando") and (HACKER[0] or segura) else 0,
+                int(agora * 2) if e.get("tocando") and segura else 0,
                 self.sp_vista(), getattr(self, "_sp_ltr", (None,))[0],
                 self.sp_linha(e, letra, agora) if letra else None)
 
@@ -4518,8 +3797,6 @@ class Tela(object):
         antigo = self.sup.copy()
         self.compoe(self.base)
         self.chave_base = None
-        if HACKER[0]:
-            return
         area = pygame.Rect(0, 0, W, 222)
         relogio = pygame.time.Clock()
         for i in range(1, 6):
@@ -4611,7 +3888,7 @@ class Tela(object):
             if not hasattr(self, "_barra_fundo"):
                 self._barra_fundo = {}
             self._barra_fundo[tuple(r)] = s.subsurface(r).copy()
-            if e.get("tocando") and not HACKER[0]:
+            if e.get("tocando"):
                 self._ef.append(("sp_barra", x, y, larg))
                 self._barra_seg = None
         dur = e.get("dur") or 0
@@ -4802,7 +4079,7 @@ class Tela(object):
         letra = self.sp_letra(e) if sid and self.sp_vista() == "letra" else None
         idx = self.sp_linha(e, letra, time.time()) if letra else None
         ant, self._sp_vis = getattr(self, "_sp_vis", None), (sid, idx)
-        if forcar or ant is None or HACKER[0]:
+        if forcar or ant is None:
             return False
         if sid and ant[0] and sid != ant[0]:
             self.sp_troca_musica(getattr(self, "_sp_dir", 1))
@@ -6259,8 +5536,6 @@ class Tela(object):
             import aviso
             f = aviso.faixa(d.get("titulo", ""), d.get("texto", ""), tuple(d.get("cor") or CIANO), d.get("escudo"))
             f = f.convert()
-            if HACKER[0]:
-                hk_filtra(f)
             self.aviso = (f, time.time())
         except Exception as e:
             print("aviso:", e, file=sys.stderr)
@@ -6279,11 +5554,7 @@ class Tela(object):
         y = -h + int(h * suave(min(entra, sai)))
         self.sup.blit(self.base, (0, 0))
         self.sup.blit(faixa, (0, y))
-        HK_PULA[0] += 1                          # base e faixa ja convertidas
-        try:
-            pygame.display.flip()
-        finally:
-            HK_PULA[0] -= 1
+        pygame.display.flip()
         return True
 
     def desenha(self, forcar=False):
@@ -6337,11 +5608,7 @@ class Tela(object):
                 self.linha_topo(self.sup, agora)
             self._cursor_aceso = self._dp_aceso = self._brilho_sujo = None
             self.cursor_logo(agora, True)
-            HK_PULA[0] += 1                      # base ja convertida; o topo usa as cores do tema
-            try:
-                pygame.display.flip()
-            finally:
-                HK_PULA[0] -= 1
+            pygame.display.flip()
             self.anima_inicio(agora)
         elif self.modo not in TELA_CHEIA and self.modo not in SEM_TOPO:
             self.linha_topo(self.sup, agora)
@@ -6351,21 +5618,7 @@ class Tela(object):
         else:
             self.anima_inicio(agora)
 
-    def transicao(self, *a, **k):
-        HK_PULA[0] += 1                          # tela antiga e nova ja estao convertidas
-        try:
-            return self._transicao(*a, **k)
-        finally:
-            HK_PULA[0] -= 1
-
-    def transicao_zoom(self, *a, **k):
-        HK_PULA[0] += 1
-        try:
-            return self._transicao_zoom(*a, **k)
-        finally:
-            HK_PULA[0] -= 1
-
-    def _transicao(self, direcao, tela_cheia=False):
+    def transicao(self, direcao, tela_cheia=False):
         """Desliza o corpo da tela (o topo fica parado, menos na galeria). direcao: 1 = entra pela direita."""
         antigo = self.sup.copy()
         self.compoe(self.base)
@@ -6388,7 +5641,7 @@ class Tela(object):
             pygame.display.flip()
             relogio.tick(40)
 
-    def _transicao_zoom(self, ret, abrir):
+    def transicao_zoom(self, ret, abrir):
         """Abrir: a tela nova cresce a partir do bloco tocado. Fechar: encolhe de volta para ele."""
         antigo = self.sup.copy()
         self.compoe(self.base)
@@ -6582,9 +5835,6 @@ class Tela(object):
             self.confirma = None
             self.foco = 0 if teclado else None
             return
-        if chave == "aq:comida":
-            self.aq_comida((random.randint(60, W - 60), 30))
-            return
         if chave == "ligarpc":
             if self.wol_estado(time.time())[0] != "ligado":
                 self.liga_pc()
@@ -6616,8 +5866,6 @@ class Tela(object):
         elif chave == "relogio":
             self.modo = "relogio"
             self._rel_desde = time.time()        # entrada animada do clima
-        elif chave == "aquario":
-            self.modo = "aquario"
         elif chave == "morse":
             self.modo = "morse"
         elif chave == "futebol":
@@ -6795,8 +6043,6 @@ class Tela(object):
         """t: 'cima', 'baixo', 'esq', 'dir', 'ok', 'voltar', 'inicio'. Devolve a chave a acionar."""
         if self.modo == "relogio":
             return "voltar"
-        if self.modo == "aquario" and not self.confirma:
-            return "aq:comida" if t in ("ok", "cima", "baixo", "esq", "dir") else "voltar"
         if self.modo == "galeria" and not self.confirma and t in ("esq", "dir", "ok"):
             return "ant" if t == "esq" else "prox"
         if self.modo == "spotify" and not self.confirma and t in ("esq", "dir", "ok", "cima", "baixo"):
@@ -6981,8 +6227,6 @@ class Tela(object):
                     if not chave and self.modo == "spotify" and pygame.Rect(SP_CAPA_TOQUE).collidepoint(ev.pos) \
                             and self.sp_letra(self.sp_estado()):
                         chave = "sp:vista"                # toque na capa / letra: troca a vista
-                    if not chave and self.modo == "aquario":
-                        self.aq_comida(ev.pos)            # toque na agua: cai comida
                     if not chave and self.modo == "galeria" and ev.pos[1] > CORPO_Y:
                         chave = "ant" if ev.pos[0] < W // 3 else "prox"
                 elif ev.type == pygame.KEYDOWN:
@@ -7058,10 +6302,8 @@ class Tela(object):
             self.checa_aviso()
             self.desenha()
             # parada ha mais de 20 s: anima mais devagar para poupar a CPU (menos com aviso na tela)
-            aq_vis = self.modo == "aquario"          # (a pagina 5 agora e Atalhos/Discord, nao o aquario)
             sp_vis = self.modo == "spotify" or (self.modo == "inicio" and self.inicio_pag == 1)
-            relogio.tick(AQ_FPS if aq_vis and self.anima_ativa() else
-                         SP_FPS if sp_vis and self.anima_ativa() and self.sp_estado().get("tocando") else
+            relogio.tick(SP_FPS if sp_vis and self.anima_ativa() and self.sp_estado().get("tocando") else
                          FPS if agora - self.ultimo_uso < 20 or self.aviso or getattr(self, "_pc_animando", False)
                          or self.anima_ativa()
                          else 5)
